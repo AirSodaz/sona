@@ -20,7 +20,7 @@ use sona_desktop_runtime::{
 
 use crate::app::SonaShell;
 use crate::components::open_export_dialog;
-use crate::i18n::{Locale, set_locale};
+use crate::i18n::{Locale, LocalePreference, set_locale};
 use crate::overlays::{
     OverlayManagerGlobal, VoiceTypingPhase, close_caption_window, close_voice_typing_overlay,
     open_caption_window, open_voice_typing_overlay,
@@ -495,6 +495,7 @@ fn apply_scene(
         state.mode = mode;
         state.active_tool = tool;
         state.theme_preference = pref;
+        state.locale_preference = LocalePreference::Fixed(locale);
         state.locale = locale;
         state.projects = seed.projects.clone();
         state.history_items = seed.history_items.clone();

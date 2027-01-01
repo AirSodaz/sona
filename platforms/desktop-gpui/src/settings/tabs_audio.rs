@@ -1,19 +1,21 @@
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, img, px,
+    AnyElement, ClipboardItem, Context, Focusable as _, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, img, px, transparent_black,
 };
 use serde_json::json;
-use sona_core::models::catalog::ModelSummary;
+use sona_core::models::preset_models::{ModelLabel, PresetModel, preset_models};
 
 use crate::components::sona::{
-    SonaAccordion, SonaBadgeTone, SonaButton, SonaDialogVariant, SonaDropdownMenu,
-    SonaDropdownOption, SonaSegmentedTabItem, SonaSegmentedTabs, SonaSelectTrigger, SonaSwitch,
-    open_sona_confirm, sona_status_badge,
+    SonaAccordion, SonaBadgeTone, SonaButton, SonaButtonVariant, SonaDialogVariant,
+    SonaDropdownMenu, SonaDropdownOption, SonaSegmentedTabItem, SonaSegmentedTabs,
+    SonaSelectTrigger, SonaSwitch, open_sona_confirm, sona_status_badge,
 };
 use crate::i18n::tr;
 use crate::platform::open_in_system;
@@ -94,62 +96,89 @@ const CLOUD_ASR_PROVIDERS: &[CloudAsrDef] = &[
     },
 ];
 
-fn model_brand_logo(model: &ModelSummary) -> Option<&'static str> {
-    let lower = format!("{} {}", model.id, model.name).to_lowercase();
-    if lower.contains("sensevoice") {
+/// Exact 1:1 logo mapping matching Tauri's `ModelLogos.tsx:resolveModelBrand`.
+fn preset_model_brand_logo(model: &PresetModel) -> Option<&'static str> {
+    let token = format!(
+        "{} {} {} {}",
+        model.group_id.as_deref().unwrap_or(""),
+        model.id,
+        model.model_type,
+        model.name
+    )
+    .to_lowercase();
+    if token.contains("r2t2") {
+        Some("sona/models/r2t2.png")
+    } else if token.contains("rumble") {
+        Some("sona/models/rumble.png")
+    } else if token.contains("haas") {
+        Some("sona/models/haas.png")
+    } else if token.contains("qwen") || token.contains("sense-voice") || token.contains("sensevoice")
+    {
         Some("sona/models/sensevoice.png")
-    } else if lower.contains("paraformer") {
-        Some("sona/models/paraformer.png")
-    } else if lower.contains("whisper") {
-        Some("sona/models/whisper.png")
-    } else if lower.contains("zipformer") || lower.contains("sherpa") {
-        Some("sona/models/zipformer.png")
-    } else if lower.contains("funasr") || lower.contains("qwen") {
-        Some("sona/models/funasr.png")
-    } else if lower.contains("firered") {
+    } else if token.contains("fire-red") || token.contains("firered") {
         Some("sona/models/firered.png")
-    } else if lower.contains("dolphin") {
-        Some("sona/models/dolphin.png")
-    } else if lower.contains("moonshine") {
-        Some("sona/models/moonshine.png")
-    } else if lower.contains("nemo") || lower.contains("parakeet") || lower.contains("canary") {
+    } else if token.contains("whisper") {
+        Some("sona/models/whisper.png")
+    } else if token.contains("omnilingual") {
+        Some("sona/models/meta.png")
+    } else if token.contains("paraformer") {
+        Some("sona/models/paraformer.png")
+    } else if token.contains("funasr-nano") || token.contains("funasr_nano") || token.contains("funasr")
+    {
+        Some("sona/models/funasr.png")
+    } else if token.contains("zipformer")
+        || token.contains("icefall")
+        || token.contains("k2")
+        || token.contains("x-asr")
+    {
+        Some("sona/models/zipformer.png")
+    } else if token.contains("parakeet") || token.contains("nemo") || token.contains("canary") {
         Some("sona/models/nvidia.png")
+    } else if token.contains("dolphin") {
+        Some("sona/models/dolphin.png")
+    } else if token.contains("moonshine") {
+        Some("sona/models/moonshine.png")
     } else {
         None
     }
 }
 
-fn model_engine_label(model: &ModelSummary) -> &'static str {
-    let lower = model.id.to_lowercase();
-    if lower.contains("gguf") || lower.contains("qwen") {
-        "GGUF"
-    } else if lower.contains("ort") || lower.contains("silero") || lower.contains("align") {
-        "ONNX Runtime"
-    } else {
-        "ONNX"
+fn preset_engine_code(model: &PresetModel) -> &str {
+    model.engine.as_deref().unwrap_or("sherpa-onnx")
+}
+
+fn preset_engine_label(model: &PresetModel) -> &'static str {
+    match preset_engine_code(model) {
+        "llama-cpp" => "GGUF",
+        "ort" => "ONNX Runtime",
+        "onnx-nmt" => "NMT",
+        _ => "ONNX",
     }
 }
 
-fn model_ratings(model: &ModelSummary) -> (u8, u8) {
-    let lower = model.id.to_lowercase();
-    if lower.contains("large") || lower.contains("firered") || lower.contains("parakeet") {
-        (5, 3)
-    } else if lower.contains("sensevoice") || lower.contains("paraformer") {
-        (4, 5)
-    } else if lower.contains("tiny") || lower.contains("mini") || lower.contains("moonshine") {
-        (3, 5)
-    } else {
-        (4, 4)
+fn preset_model_category(model: &PresetModel) -> Option<&'static str> {
+    match model.model_type.as_str() {
+        "onnx-nmt" => None,
+        "punctuation" => Some("punctuation"),
+        "vad" => Some("vad"),
+        "speaker-segmentation" => Some("speaker-segmentation"),
+        "speaker-embedding" => Some("speaker-embedding"),
+        "alignment" => Some("alignment"),
+        _ => Some("asr"),
     }
 }
 
-fn render_rating_meter(label: &'static str, value: u8, tokens: SonaThemeTokens) -> impl IntoElement {
+fn render_rating_meter(
+    label: SharedString,
+    value: u8,
+    tokens: SonaThemeTokens,
+) -> impl IntoElement {
     h_flex()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .items_center()
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(10.8))
                 .text_color(tokens.text_muted)
                 .child(label),
         )
@@ -165,6 +194,297 @@ fn render_rating_meter(label: &'static str, value: u8, tokens: SonaThemeTokens) 
                     })
             },
         )))
+}
+
+fn render_rating_meters(
+    accuracy: Option<u8>,
+    speed: Option<u8>,
+    tokens: SonaThemeTokens,
+) -> Option<AnyElement> {
+    if accuracy.is_none() && speed.is_none() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .gap(px(12.0))
+            .items_center()
+            .flex_wrap()
+            .when_some(accuracy, |row, acc| {
+                row.child(render_rating_meter(
+                    tr("settings.model_rating_accuracy", "Accuracy"),
+                    acc,
+                    tokens,
+                ))
+            })
+            .when_some(speed, |row, spd| {
+                row.child(render_rating_meter(
+                    tr("settings.model_rating_speed", "Speed"),
+                    spd,
+                    tokens,
+                ))
+            })
+            .into_any_element(),
+    )
+}
+
+fn render_model_tag_pill(
+    label: SharedString,
+    bg: Hsla,
+    fg: Hsla,
+    medium: bool,
+) -> impl IntoElement {
+    div()
+        .h(px(20.0))
+        .px(px(8.0))
+        .rounded_full()
+        .bg(bg)
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(10.8))
+        .when(medium, |d| d.font_weight(FontWeight::MEDIUM))
+        .text_color(fg)
+        .child(label)
+}
+
+/// Compact language-tag cluster matching Tauri's `LanguageBadges.tsx` (`VISIBLE_LANGUAGE_TAGS = 4`).
+fn render_language_badges(languages: &[String], tokens: SonaThemeTokens) -> Option<AnyElement> {
+    const VISIBLE_LANGUAGE_TAGS: usize = 4;
+    if languages.is_empty() {
+        return None;
+    }
+    let overflow = languages.len().saturating_sub(VISIBLE_LANGUAGE_TAGS);
+    Some(
+        h_flex()
+            .gap(px(6.0))
+            .items_center()
+            .flex_wrap()
+            .children(languages.iter().take(VISIBLE_LANGUAGE_TAGS).map(|code| {
+                render_model_tag_pill(
+                    SharedString::from(code.to_uppercase()),
+                    tokens.bg_secondary,
+                    tokens.text_secondary,
+                    false,
+                )
+            }))
+            .when(overflow > 0, |row| {
+                row.child(
+                    div()
+                        .h(px(20.0))
+                        .px(px(8.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(tokens.border_hover)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(10.8))
+                        .text_color(tokens.text_secondary)
+                        .child(format!("+{overflow}")),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+fn format_localized_mode_tag(mode: &str) -> SharedString {
+    match mode {
+        "streaming" | "live" => tr("settings.model_mode_live", "Live"),
+        "batch" => tr("settings.model_mode_batch", "Batch"),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => {
+                    SharedString::from(format!("{}{}", first.to_uppercase(), chars.as_str()))
+                }
+                None => SharedString::from(""),
+            }
+        }
+    }
+}
+
+fn render_model_tags(
+    modes: &[String],
+    engine_label: Option<&'static str>,
+    labels: &[ModelLabel],
+    is_recommended: bool,
+    tokens: SonaThemeTokens,
+) -> Option<AnyElement> {
+    let mut mode_tags: Vec<SharedString> = Vec::new();
+    for mode in modes {
+        let label = format_localized_mode_tag(mode);
+        if !label.is_empty() && !mode_tags.iter().any(|existing| existing == &label) {
+            mode_tags.push(label);
+        }
+    }
+    if mode_tags.is_empty() && engine_label.is_none() && labels.is_empty() && !is_recommended {
+        return None;
+    }
+    let accent_soft = Hsla {
+        a: 0.08,
+        ..tokens.accent_primary
+    };
+    Some(
+        h_flex()
+            .gap(px(6.0))
+            .items_center()
+            .flex_wrap()
+            .children(
+                mode_tags
+                    .into_iter()
+                    .map(|tag| render_model_tag_pill(tag, tokens.info_bg, tokens.info_text, false)),
+            )
+            .when_some(engine_label, |row, eng| {
+                row.child(render_model_tag_pill(
+                    SharedString::from(eng),
+                    tokens.bg_tertiary,
+                    tokens.text_secondary,
+                    true,
+                ))
+            })
+            .children(labels.iter().map(|label| match label {
+                ModelLabel::Accurate => render_model_tag_pill(
+                    tr("settings.model_tag_accurate", "Accurate"),
+                    tokens.success_bg,
+                    tokens.success,
+                    false,
+                ),
+                ModelLabel::Lite => render_model_tag_pill(
+                    tr("settings.model_tag_lite", "Lite"),
+                    accent_soft,
+                    tokens.accent_primary,
+                    false,
+                ),
+            }))
+            .when(is_recommended, |row| {
+                row.child(render_model_tag_pill(
+                    tr("common.recommended", "Recommended"),
+                    tokens.warning_bg,
+                    tokens.warning,
+                    false,
+                ))
+            })
+            .into_any_element(),
+    )
+}
+
+fn render_download_progress_mini(
+    progress: f32,
+    status: &str,
+    tokens: SonaThemeTokens,
+) -> AnyElement {
+    let pct = progress.clamp(0.0, 100.0);
+    let width_frac = (pct / 100.0).clamp(0.0, 1.0);
+    v_flex()
+        .w_full()
+        .gap(px(4.0))
+        .child(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .text_size(px(11.0))
+                .text_color(tokens.text_muted)
+                .child(SharedString::from(status.to_string()))
+                .child(format!("{}%", pct.round() as u32)),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(4.0))
+                .rounded_full()
+                .bg(tokens.bg_tertiary)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(tokens.accent_primary)
+                        .w(gpui_kit::relative(width_frac)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_model_status_chip(
+    installed_count: usize,
+    total_count: usize,
+    downloading_pct: Option<f32>,
+    tokens: SonaThemeTokens,
+) -> AnyElement {
+    if let Some(pct) = downloading_pct {
+        let label = tr("settings.downloading_progress", "Downloading (%{}%)")
+            .replacen("%{}", &(pct.round() as u32).to_string(), 1);
+        sona_status_badge(
+            SharedString::from(label),
+            SonaBadgeTone::Info,
+            None,
+            tokens,
+        )
+        .into_any_element()
+    } else if total_count > 1 && installed_count > 0 && installed_count < total_count {
+        let label = tr(
+            "settings.model_status_partial_installed",
+            "%{}/%{} installed",
+        )
+        .replacen("%{}", &installed_count.to_string(), 1)
+        .replacen("%{}", &total_count.to_string(), 1);
+        sona_status_badge(
+            SharedString::from(label),
+            SonaBadgeTone::Ready,
+            Some(IconName::Check),
+            tokens,
+        )
+        .into_any_element()
+    } else if installed_count > 0 && installed_count == total_count {
+        sona_status_badge(
+            tr("settings.model_status_installed", "Installed"),
+            SonaBadgeTone::Ready,
+            Some(IconName::Check),
+            tokens,
+        )
+        .into_any_element()
+    } else {
+        div()
+            .h(px(22.0))
+            .px(px(10.0))
+            .rounded_full()
+            .border_1()
+            .border_color(tokens.border)
+            .flex()
+            .items_center()
+            .text_size(px(10.8))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(tokens.text_muted)
+            .child(tr("settings.not_installed", "Not installed"))
+            .into_any_element()
+    }
+}
+
+fn render_model_action_button(
+    id: SharedString,
+    is_installed: bool,
+    is_downloading: bool,
+) -> SonaButton {
+    if is_installed {
+        SonaButton::new(id)
+            .variant(SonaButtonVariant::DangerGhost)
+            .sm()
+            .icon(IconName::Delete)
+    } else if is_downloading {
+        SonaButton::new(id)
+            .variant(SonaButtonVariant::DangerGhost)
+            .sm()
+            .icon(IconName::Square)
+    } else {
+        SonaButton::new(id)
+            .variant(SonaButtonVariant::Ghost)
+            .sm()
+            .icon(IconName::Download)
+    }
 }
 
 fn render_audio_meter_preview(tokens: SonaThemeTokens) -> impl IntoElement {
@@ -269,7 +589,7 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::SlidersHorizontal,
-                        "Microphone",
+                        tr("settings.microphone_title", "Microphone"),
                         None,
                         tokens,
                     ))
@@ -291,13 +611,19 @@ impl SettingsView {
                                                     .text_size(px(14.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(tokens.text_primary)
-                                                    .child("Microphone Selection"),
+                                                    .child(tr(
+                                                        "settings.microphone_selection",
+                                                        "Microphone Selection",
+                                                    )),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(13.0))
                                                     .text_color(tokens.text_muted)
-                                                    .child("Select the microphone input device."),
+                                                    .child(tr(
+                                                        "settings.mic_auto_hint",
+                                                        "Select the microphone input device.",
+                                                    )),
                                             ),
                                     )
                                     .child(
@@ -344,8 +670,9 @@ impl SettingsView {
                                     ),
                             )
                             .child(Self::setting_row_h(
-                                "Microphone Boost",
-                                Some(SharedString::from(
+                                tr("settings.microphone_boost", "Microphone Boost"),
+                                Some(tr(
+                                    "settings.microphone_boost_hint",
                                     "Amplify microphone volume (1.0 to 5.0). Useful for quiet microphones.",
                                 )),
                                 h_flex()
@@ -410,9 +737,13 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Keep Microphone Active",
-                                Some(SharedString::from(
-                                    "Turn on to keep the microphone warm for lower voice typing latency. Leave off to release it whenever you are not recording.",
+                                tr(
+                                    "settings.keep_microphone_active",
+                                    "Keep Microphone Active",
+                                ),
+                                Some(tr(
+                                    "settings.keep_microphone_active_hint",
+                                    "Turn on to keep the microphone warm for lower voice typing latency. Leave off to release it whenever you are not recording, dictating, or previewing input.",
                                 )),
                                 SonaSwitch::new("settings-keep-mic-active", self.keep_mic_active)
                                     .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -437,8 +768,11 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Volume2,
-                        "System Audio",
-                        Some(SharedString::from("Configure capture of the speaker loopback.")),
+                        tr("settings.system_audio_title", "System Audio"),
+                        Some(tr(
+                            "settings.system_audio_description",
+                            "Configure capture of the speaker loopback.",
+                        )),
                         tokens,
                     ))
                     .child(
@@ -459,13 +793,19 @@ impl SettingsView {
                                                     .text_size(px(14.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(tokens.text_primary)
-                                                    .child("System Audio Device"),
+                                                    .child(tr(
+                                                        "settings.system_audio_selection",
+                                                        "System Audio Selection",
+                                                    )),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(13.0))
                                                     .text_color(tokens.text_muted)
-                                                    .child("Choose the loopback output device used to capture meeting or desktop audio."),
+                                                    .child(tr(
+                                                        "settings.system_audio_hint",
+                                                        "Select the system audio device for capture.",
+                                                    )),
                                             ),
                                     )
                                     .child(
@@ -503,9 +843,10 @@ impl SettingsView {
                                     ),
                             )
                             .child(Self::setting_row_h(
-                                "Mute System Audio During Recording",
-                                Some(SharedString::from(
-                                    "Mute desktop speaker playback while recording from microphone to prevent acoustic echo.",
+                                tr("settings.mute_during_recording", "Mute during recording"),
+                                Some(tr(
+                                    "settings.mute_during_recording_hint",
+                                    "Automatically mute the system speaker during recording. This stops the microphone from recording system sounds.",
                                 )),
                                 SonaSwitch::new(
                                     "settings-mute-during-recording",
@@ -529,18 +870,20 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::File,
-                        "Audio Decoder (FFmpeg)",
-                        Some(SharedString::from(
-                            "Used for demuxing and resampling media files during batch import. When disabled, Sona uses its built-in pure-Rust decoder.",
+                        tr("settings.ffmpeg_title", "Audio Decoding Tool (FFmpeg)"),
+                        Some(tr(
+                            "settings.ffmpeg_description",
+                            "Used for media decoding and audio resampling during batch imports. When enabled, FFmpeg is used for decoding; when disabled, the pure Rust built-in decoder is used.",
                         )),
                         tokens,
                     ))
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Enable FFmpeg Decoder",
-                                Some(SharedString::from(
-                                    "Use system or custom FFmpeg for broader video/audio container support.",
+                                tr("settings.enable_ffmpeg", "Enable FFmpeg Decoder"),
+                                Some(tr(
+                                    "settings.enable_ffmpeg_hint",
+                                    "When enabled, FFmpeg is used to decode and resample all media files, supporting extended audio and video formats. When disabled, the pure Rust built-in decoder is used.",
                                 )),
                                 SonaSwitch::new("settings-ffmpeg-enabled", self.ffmpeg_enabled)
                                     .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -707,14 +1050,16 @@ impl SettingsView {
             })
             .collect();
 
-        let model_options: Vec<SonaDropdownOption> = scenario_models
+        let mut model_options: Vec<SonaDropdownOption> = scenario_models
             .iter()
-            .take(14)
             .enumerate()
             .map(|(ix, m)| {
                 let name = m.name.clone();
                 let is_sel = current_model_label == name;
-                SonaDropdownOption::new(
+                let preset = preset_models().iter().find(|p| p.id == m.id);
+                let logo = preset.and_then(preset_model_brand_logo);
+                let eng = preset.map(preset_engine_label);
+                let mut opt = SonaDropdownOption::new(
                     SharedString::from(format!("settings-model-opt-{ix}")),
                     name.clone(),
                     is_sel,
@@ -730,8 +1075,55 @@ impl SettingsView {
                         cx.notify();
                     }),
                 )
+                .group(if m.installed {
+                    "Installed"
+                } else {
+                    "Available"
+                })
+                .description(m.size.clone());
+                if let Some(path) = logo {
+                    opt = opt.logo(path);
+                }
+                if let Some(eng_label) = eng {
+                    opt = opt.badge(eng_label, SonaBadgeTone::Neutral);
+                }
+                opt
             })
             .collect();
+        for prov in CLOUD_ASR_PROVIDERS {
+            let has_key = self
+                .cloud_asr_api_keys
+                .get(prov.id)
+                .is_some_and(|k| !k.trim().is_empty());
+            if !has_key {
+                continue;
+            }
+            for (mid, mlabel, _) in prov.models {
+                let val = format!("{mlabel} · {}", prov.name);
+                let is_sel = current_model_label == val;
+                model_options.push(
+                    SonaDropdownOption::new(
+                        SharedString::from(format!("settings-model-cloud-{}-{mid}", prov.id)),
+                        val.clone(),
+                        is_sel,
+                        cx.listener(move |this, _, _, cx| {
+                            if this.model_scenario_live {
+                                this.selected_live_model = val.clone();
+                                this.persist_setting("selectedModelId", json!(val), cx);
+                            } else {
+                                this.selected_batch_model = val.clone();
+                                this.persist_setting("selectedBatchModelId", json!(val), cx);
+                            }
+                            this.model_select_menu_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .group("Online")
+                    .logo(prov.logo)
+                    .online(true),
+                );
+            }
+        }
 
         let embedding_options: Vec<SonaDropdownOption> = [
             "Off",
@@ -846,23 +1238,44 @@ impl SettingsView {
             .collect();
 
         let gpu_label = match self.gpu_acceleration.as_str() {
-            "cpu" => "Off",
-            "vulkan" => "Vulkan",
-            "metal" => "Metal",
-            "cuda" => "CUDA",
-            _ => "Auto",
+            "cpu" => SharedString::from("Off"),
+            "vulkan" => SharedString::from("Vulkan"),
+            "metal" => SharedString::from("Metal"),
+            "cuda" => SharedString::from("CUDA"),
+            _ => tr("settings.gpu_acceleration_auto", "Auto"),
         };
         let gpu_options: Vec<SonaDropdownOption> = [
-            ("auto", "Auto"),
-            ("cpu", "Off"),
-            ("vulkan", "Vulkan"),
-            ("metal", "Metal"),
-            ("cuda", "CUDA"),
+            ("auto", tr("settings.gpu_acceleration_auto", "Auto"), None),
+            ("cpu", SharedString::from("Off"), None),
+            (
+                "vulkan",
+                SharedString::from("Vulkan"),
+                Some(tr(
+                    "settings.gpu_acceleration_vulkan_desc",
+                    "Cross-vendor GPU acceleration",
+                )),
+            ),
+            (
+                "metal",
+                SharedString::from("Metal"),
+                Some(tr(
+                    "settings.gpu_acceleration_metal_desc",
+                    "Apple native GPU acceleration",
+                )),
+            ),
+            (
+                "cuda",
+                SharedString::from("CUDA"),
+                Some(tr(
+                    "settings.gpu_acceleration_cuda_desc",
+                    "NVIDIA dedicated acceleration",
+                )),
+            ),
         ]
         .into_iter()
-        .map(|(val, label)| {
+        .map(|(val, label, desc)| {
             let owned = val.to_string();
-            SonaDropdownOption::new(
+            let mut opt = SonaDropdownOption::new(
                 SharedString::from(format!("settings-gpu-opt-{val}")),
                 label,
                 self.gpu_acceleration == val,
@@ -872,29 +1285,37 @@ impl SettingsView {
                     this.persist_setting("gpuAcceleration", json!(owned), cx);
                     cx.notify();
                 }),
-            )
+            );
+            if let Some(d) = desc {
+                opt = opt.description(d);
+            }
+            opt
         })
         .collect();
 
+        let all_engines_label = tr("settings.model_filter_engine_all", "All Engines");
         let engine_filter_label = match self.model_engine_filter.as_str() {
-            "onnx" => "ONNX",
-            "ort" => "ONNX Runtime",
-            "gguf" => "GGUF",
-            _ => "All Engines",
+            "sherpa-onnx" | "onnx" => SharedString::from("ONNX"),
+            "ort" => SharedString::from("ONNX Runtime"),
+            "llama-cpp" | "gguf" => SharedString::from("GGUF"),
+            _ => all_engines_label.clone(),
         };
         let engine_filter_opts: Vec<SonaDropdownOption> = [
-            ("all", "All Engines"),
-            ("onnx", "ONNX"),
-            ("ort", "ONNX Runtime"),
-            ("gguf", "GGUF"),
+            ("all", all_engines_label),
+            ("sherpa-onnx", SharedString::from("ONNX")),
+            ("ort", SharedString::from("ONNX Runtime")),
+            ("llama-cpp", SharedString::from("GGUF")),
         ]
         .into_iter()
         .map(|(val, label)| {
             let owned = val.to_string();
+            let is_selected = self.model_engine_filter == val
+                || (val == "sherpa-onnx" && self.model_engine_filter == "onnx")
+                || (val == "llama-cpp" && self.model_engine_filter == "gguf");
             SonaDropdownOption::new(
                 SharedString::from(format!("model-flt-eng-{val}")),
                 label,
-                self.model_engine_filter == val,
+                is_selected,
                 cx.listener(move |this, _, _, cx| {
                     this.model_engine_filter = owned.clone();
                     this.model_engine_menu_open = false;
@@ -904,15 +1325,23 @@ impl SettingsView {
         })
         .collect();
 
+        let all_statuses_label = tr("settings.model_filter_status_all", "All Statuses");
+        let status_installed_label = tr("settings.model_filter_status_installed", "Installed");
+        let status_not_installed_label =
+            tr("settings.model_filter_status_not_installed", "Not Installed");
+        let status_downloading_label =
+            tr("settings.model_filter_status_downloading", "Downloading");
         let status_filter_label = match self.model_status_filter.as_str() {
-            "installed" => "Installed",
-            "not-installed" => "Not Installed",
-            _ => "All Statuses",
+            "installed" => status_installed_label.clone(),
+            "not-installed" => status_not_installed_label.clone(),
+            "downloading" => status_downloading_label.clone(),
+            _ => all_statuses_label.clone(),
         };
         let status_filter_opts: Vec<SonaDropdownOption> = [
-            ("all", "All Statuses"),
-            ("installed", "Installed"),
-            ("not-installed", "Not Installed"),
+            ("all", all_statuses_label),
+            ("installed", status_installed_label),
+            ("not-installed", status_not_installed_label),
+            ("downloading", status_downloading_label),
         ]
         .into_iter()
         .map(|(val, label)| {
@@ -930,28 +1359,34 @@ impl SettingsView {
         })
         .collect();
 
+        let all_tags_label = tr("settings.model_filter_tag_all", "All Tags");
+        let tag_accurate_label = tr("settings.model_tag_accurate", "Accurate");
+        let tag_lite_label = tr("settings.model_tag_lite", "Lite");
         let tag_filter_label = match self.model_tag_filter.as_str() {
-            "accurate" => "Accurate",
-            "lite" => "Lite",
-            _ => "All Tags",
+            "accurate" => tag_accurate_label.clone(),
+            "lite" => tag_lite_label.clone(),
+            _ => all_tags_label.clone(),
         };
-        let tag_filter_opts: Vec<SonaDropdownOption> =
-            [("all", "All Tags"), ("accurate", "Accurate"), ("lite", "Lite")]
-                .into_iter()
-                .map(|(val, label)| {
-                    let owned = val.to_string();
-                    SonaDropdownOption::new(
-                        SharedString::from(format!("model-flt-tag-{val}")),
-                        label,
-                        self.model_tag_filter == val,
-                        cx.listener(move |this, _, _, cx| {
-                            this.model_tag_filter = owned.clone();
-                            this.model_tag_menu_open = false;
-                            cx.notify();
-                        }),
-                    )
-                })
-                .collect();
+        let tag_filter_opts: Vec<SonaDropdownOption> = [
+            ("all", all_tags_label),
+            ("accurate", tag_accurate_label),
+            ("lite", tag_lite_label),
+        ]
+        .into_iter()
+        .map(|(val, label)| {
+            let owned = val.to_string();
+            SonaDropdownOption::new(
+                SharedString::from(format!("model-flt-tag-{val}")),
+                label,
+                self.model_tag_filter == val,
+                cx.listener(move |this, _, _, cx| {
+                    this.model_tag_filter = owned.clone();
+                    this.model_tag_menu_open = false;
+                    cx.notify();
+                }),
+            )
+        })
+        .collect();
 
         let model_search_q = self.model_search_query.trim().to_lowercase();
         let model_search_focused = self
@@ -960,56 +1395,92 @@ impl SettingsView {
             .focus_handle(cx)
             .is_focused(window);
 
-        let matches_filter = |m: &ModelSummary| -> bool {
-            if self.model_status_filter == "installed" && !m.installed {
+        let installed_ids: HashSet<&str> = self
+            .models
+            .iter()
+            .filter(|m| m.installed)
+            .map(|m| m.id.as_str())
+            .collect();
+
+        let matches_preset_filter = |m: &PresetModel| -> bool {
+            let is_installed = installed_ids.contains(m.id.as_str());
+            let is_downloading = self.model_downloads.contains_key(m.id.as_str());
+            if self.model_status_filter == "installed" && !is_installed {
                 return false;
             }
-            if self.model_status_filter == "not-installed" && m.installed {
+            if self.model_status_filter == "not-installed" && (is_installed || is_downloading) {
+                return false;
+            }
+            if self.model_status_filter == "downloading" && !is_downloading {
                 return false;
             }
             if self.model_engine_filter != "all" {
-                let eng = model_engine_label(m).to_lowercase();
-                if self.model_engine_filter == "onnx" && eng != "onnx" {
-                    return false;
-                }
-                if self.model_engine_filter == "ort" && eng != "onnx runtime" {
-                    return false;
-                }
-                if self.model_engine_filter == "gguf" && eng != "gguf" {
+                let eng = preset_engine_code(m);
+                let wanted = match self.model_engine_filter.as_str() {
+                    "onnx" => "sherpa-onnx",
+                    "gguf" => "llama-cpp",
+                    other => other,
+                };
+                if eng != wanted {
                     return false;
                 }
             }
-            model_search_q.is_empty()
-                || m.name.to_lowercase().contains(&model_search_q)
-                || m.id.to_lowercase().contains(&model_search_q)
+            if self.model_tag_filter != "all" {
+                let wanted = match self.model_tag_filter.as_str() {
+                    "accurate" => ModelLabel::Accurate,
+                    "lite" => ModelLabel::Lite,
+                    _ => return true,
+                };
+                if !m.labels.contains(&wanted) {
+                    return false;
+                }
+            }
+            if !model_search_q.is_empty() {
+                let name_hit = m.name.to_lowercase().contains(&model_search_q);
+                let ver_hit = m
+                    .version_label
+                    .as_deref()
+                    .is_some_and(|v| v.to_lowercase().contains(&model_search_q));
+                if !name_hit && !ver_hit {
+                    return false;
+                }
+            }
+            true
         };
 
-        let categories: [(&str, &str, usize); 6] = [
-            ("asr", "Recognition Models", 0),
-            ("punctuation", "Punctuation Models", 1),
-            ("vad", "VAD Models", 2),
-            ("speaker-segmentation", "Speaker Segmentation Models", 3),
-            ("speaker-embedding", "Speaker Embedding Models", 4),
-            ("alignment", "CTC Alignment Models", 5),
+        let categories: [(&str, SharedString, usize); 6] = [
+            (
+                "asr",
+                tr("settings.recognition_models", "Recognition Models"),
+                0,
+            ),
+            (
+                "punctuation",
+                tr("settings.punctuation_models", "Punctuation Models"),
+                1,
+            ),
+            ("vad", tr("settings.vad_models", "VAD Models"), 2),
+            (
+                "speaker-segmentation",
+                tr(
+                    "settings.speaker_segmentation_models",
+                    "Speaker Segmentation Models",
+                ),
+                3,
+            ),
+            (
+                "speaker-embedding",
+                tr("settings.speaker_embedding_models", "Speaker Embedding Models"),
+                4,
+            ),
+            (
+                "alignment",
+                tr("settings.alignment_models", "CTC Alignment Models"),
+                5,
+            ),
         ];
 
-        let categorize = |m: &ModelSummary| -> &'static str {
-            let t = m.model_type.to_lowercase();
-            let id = m.id.to_lowercase();
-            if t.contains("punct") || id.contains("punct") {
-                "punctuation"
-            } else if t.contains("vad") || id.contains("vad") {
-                "vad"
-            } else if t.contains("segment") || id.contains("pyannote") {
-                "speaker-segmentation"
-            } else if t.contains("embed") || t.contains("speaker") || id.contains("eres2net") || id.contains("wespeaker") {
-                "speaker-embedding"
-            } else if t.contains("align") || id.contains("align") || id.contains("ctc") {
-                "alignment"
-            } else {
-                "asr"
-            }
-        };
+        let catalog = preset_models();
 
         let local_pool_summary = format_local_model_pool_summary(
             &self.local_model_release_mode,
@@ -1031,8 +1502,9 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::SlidersHorizontal,
-                        "Feature Bindings",
-                        Some(SharedString::from(
+                        tr("settings.model_selection", "Feature Bindings"),
+                        Some(tr(
+                            "settings.model_selection_desc",
                             "Choose the default models used for live recording and batch import.",
                         )),
                         tokens,
@@ -1051,8 +1523,11 @@ impl SettingsView {
                                     .child(Self::scenario_tab_card(
                                         "models-scenario-live",
                                         IconName::Mic,
-                                        "Live recording",
-                                        "Dictate from your microphone and see text instantly",
+                                        tr("settings.scenario_live", "Live recording"),
+                                        tr(
+                                            "settings.scenario_live_desc",
+                                            "Dictate from your microphone and see text instantly",
+                                        ),
                                         is_live,
                                         tokens,
                                         cx.listener(|this, _, _, cx| {
@@ -1066,8 +1541,11 @@ impl SettingsView {
                                     .child(Self::scenario_tab_card(
                                         "models-scenario-batch",
                                         IconName::Play,
-                                        "Batch import",
-                                        "Import audio or video files for offline transcription",
+                                        tr("settings.scenario_batch", "Batch import"),
+                                        tr(
+                                            "settings.scenario_batch_desc",
+                                            "Import audio or video files for offline transcription",
+                                        ),
                                         !is_live,
                                         tokens,
                                         cx.listener(|this, _, _, cx| {
@@ -1081,12 +1559,18 @@ impl SettingsView {
                             )
                             // Recognition model (260px dropdown)
                             .child(Self::setting_row_h(
-                                "Recognition model",
-                                Some(SharedString::from(if is_live {
-                                    "Used for real-time microphone transcription."
+                                tr("settings.asr_model_label", "Recognition model"),
+                                Some(if is_live {
+                                    tr(
+                                        "settings.streaming_model_hint",
+                                        "Used for real-time microphone transcription.",
+                                    )
                                 } else {
-                                    "Used for offline file transcription."
-                                })),
+                                    tr(
+                                        "settings.batch_model_hint",
+                                        "Used for processing audio/video files.",
+                                    )
+                                }),
                                 div()
                                     .relative()
                                     .child(
@@ -1104,8 +1588,9 @@ impl SettingsView {
                                         })),
                                     )
                                     .children(self.model_select_menu_open.then(|| {
-                                        SonaDropdownMenu::new("settings-recognition-model-menu", 260.0)
+                                        SonaDropdownMenu::new("settings-recognition-model-menu", 300.0)
                                             .align_right(true)
+                                            .searchable(true)
                                             .options(model_options)
                                     }))
                                     .into_any_element(),
@@ -1150,13 +1635,22 @@ impl SettingsView {
                                                                     .text_size(px(14.5))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .text_color(tokens.text_primary)
-                                                                    .child("Speaker Diarization & Recognition"),
+                                                                    .child(tr(
+                                                                        "settings.speaker_diarization_title",
+                                                                        "Speaker Diarization & Recognition",
+                                                                    )),
                                                             )
                                                             .child(sona_status_badge(
                                                                 if self.enable_diarization {
-                                                                    "Enabled"
+                                                                    tr(
+                                                                        "settings.speaker_status_enabled",
+                                                                        "Enabled",
+                                                                    )
                                                                 } else {
-                                                                    "Disabled"
+                                                                    tr(
+                                                                        "settings.speaker_status_disabled",
+                                                                        "Disabled",
+                                                                    )
                                                                 },
                                                                 if self.enable_diarization {
                                                                     SonaBadgeTone::Ready
@@ -1189,7 +1683,10 @@ impl SettingsView {
                                                         div()
                                                             .text_size(px(12.5))
                                                             .text_color(tokens.text_muted)
-                                                            .child("Distinguish distinct speaker turns and automatically match against your voiceprint library."),
+                                                            .child(tr(
+                                                                "settings.speaker_diarization_description",
+                                                                "Distinguish distinct speaker turns and automatically match against your voiceprint library.",
+                                                            )),
                                                     ),
                                             )
                                             .child(
@@ -1210,8 +1707,12 @@ impl SettingsView {
                                     )
                                     .when(self.enable_diarization, |this| {
                                         this.child(Self::setting_row_h(
-                                            "Speaker Embedding Model",
-                                            Some(SharedString::from(
+                                            tr(
+                                                "settings.speaker_embedding_model_label",
+                                                "Speaker Embedding Model",
+                                            ),
+                                            Some(tr(
+                                                "settings.speaker_embedding_model_hint",
                                                 "Used to match diarized speakers against your known speaker profiles.",
                                             )),
                                             div()
@@ -1245,12 +1746,21 @@ impl SettingsView {
                                             tokens,
                                         ))
                                         .child(Self::setting_row_h(
-                                            "Speaker Segmentation Model",
-                                            Some(SharedString::from(if is_live {
-                                                "In live mode, boundaries are driven by speech turns; segmentation model is optional."
+                                            tr(
+                                                "settings.speaker_segmentation_model_label",
+                                                "Speaker Segmentation Model",
+                                            ),
+                                            Some(if is_live {
+                                                tr(
+                                                    "settings.speaker_live_stream_hint",
+                                                    "Live mode boundaries are driven by speech turns; only the voiceprint embedding model is required.",
+                                                )
                                             } else {
-                                                "Used to split recordings into anonymous speaker turns."
-                                            })),
+                                                tr(
+                                                    "settings.speaker_segmentation_model_hint",
+                                                    "Used to split local recordings into anonymous speaker turns.",
+                                                )
+                                            }),
                                             div()
                                                 .relative()
                                                 .child(
@@ -1282,8 +1792,12 @@ impl SettingsView {
                                             tokens,
                                         ))
                                         .child(Self::setting_row_h(
-                                            "Separation Sensitivity",
-                                            Some(SharedString::from(
+                                            tr(
+                                                "settings.speaker_sensitivity_label",
+                                                "Separation Sensitivity",
+                                            ),
+                                            Some(tr(
+                                                "settings.speaker_sensitivity_hint",
                                                 "Adjust strictness of speaker clustering. Permissive tolerates pitch variations; strict clearly differentiates close voices.",
                                             )),
                                             SonaSegmentedTabs::new()
@@ -1325,8 +1839,9 @@ impl SettingsView {
                             )
                             // CTC Alignment Model
                             .child(Self::setting_row_h(
-                                "CTC Alignment Model",
-                                Some(SharedString::from(
+                                tr("settings.alignment_model_label", "CTC Alignment Model"),
+                                Some(tr(
+                                    "settings.alignment_model_hint",
                                     "Used to generate token-level timestamps and refine speaker turn boundaries.",
                                 )),
                                 div()
@@ -1384,7 +1899,10 @@ impl SettingsView {
                                                 .border_1()
                                                 .border_color(tokens.border)
                                                 .child(Self::setting_row_h(
-                                                    "Punctuation Model",
+                                                    tr(
+                                                        "settings.punctuation_model_label",
+                                                        "Punctuation model",
+                                                    ),
                                                     Some(SharedString::from(
                                                         "Enabled only when the selected model requires punctuation.",
                                                     )),
@@ -1432,7 +1950,7 @@ impl SettingsView {
                                                 .border_1()
                                                 .border_color(tokens.border)
                                                 .child(Self::setting_row_h(
-                                                    "VAD Model",
+                                                    tr("settings.vad_model_label", "VAD model"),
                                                     Some(SharedString::from(
                                                         "Enabled only when the selected model requires VAD.",
                                                     )),
@@ -1476,7 +1994,10 @@ impl SettingsView {
                                                 .border_1()
                                                 .border_color(tokens.border)
                                                 .child(Self::setting_row_h(
-                                                    "VAD Buffer Size (s)",
+                                                    tr(
+                                                        "settings.vad_buffer_size",
+                                                        "VAD Buffer Size (s)",
+                                                    ),
                                                     Some(SharedString::from(
                                                         "Maximum continuous speech segment length before flushing to recognition.",
                                                     )),
@@ -1558,9 +2079,13 @@ impl SettingsView {
                                                 .border_color(tokens.border)
                                                 .child(if is_live {
                                                     Self::setting_row_h(
-                                                        "Low-Power Sentence-Only Mode",
-                                                        Some(SharedString::from(
-                                                            "Wait for VAD speech pause and transcribe complete sentences at once. Saves battery on laptops.",
+                                                        tr(
+                                                            "settings.live_sentence_only",
+                                                            "Low-Power Sentence-Only Mode",
+                                                        ),
+                                                        Some(tr(
+                                                            "settings.live_sentence_only_hint",
+                                                            "Wait for VAD speech pause and transcribe complete sentences at once. Reduces repetitive calculations and saves battery on laptops.",
                                                         )),
                                                         SonaSwitch::new(
                                                             "settings-live-sentence-only",
@@ -1583,9 +2108,13 @@ impl SettingsView {
                                                     )
                                                 } else {
                                                     Self::setting_row_h(
-                                                        "Enable Batch VAD Segmentation",
-                                                        Some(SharedString::from(
-                                                            "Split long offline audio files by voice activity before decoding.",
+                                                        tr(
+                                                            "settings.batch_vad_enabled",
+                                                            "Batch VAD Segmentation",
+                                                        ),
+                                                        Some(tr(
+                                                            "settings.batch_vad_enabled_hint",
+                                                            "Split local batch transcription by speech activity. Turn this off to recognize the whole file at once, which may be slower and use more memory.",
                                                         )),
                                                         SonaSwitch::new(
                                                             "settings-batch-vad-enabled",
@@ -1621,7 +2150,7 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::RefreshCcw,
-                        "Local Model Management",
+                        tr("settings.batch_model_management", "Local Model Management"),
                         None,
                         tokens,
                     ))
@@ -1635,6 +2164,8 @@ impl SettingsView {
                                     .py(px(12.0))
                                     .gap(px(8.0))
                                     .items_center()
+                                    .flex_wrap()
+                                    .bg(tokens.bg_primary)
                                     .border_b_1()
                                     .border_color(tokens.border)
                                     .child(
@@ -1645,7 +2176,7 @@ impl SettingsView {
                                                     "model-filter-engine",
                                                     engine_filter_label,
                                                 )
-                                                .width(146.0)
+                                                .width(164.0)
                                                 .open(self.model_engine_menu_open)
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let next = !this.model_engine_menu_open;
@@ -1657,7 +2188,7 @@ impl SettingsView {
                                             .children(self.model_engine_menu_open.then(|| {
                                                 SonaDropdownMenu::new(
                                                     "model-filter-engine-menu",
-                                                    156.0,
+                                                    164.0,
                                                 )
                                                 .options(engine_filter_opts)
                                             })),
@@ -1670,7 +2201,7 @@ impl SettingsView {
                                                     "model-filter-status",
                                                     status_filter_label,
                                                 )
-                                                .width(126.0)
+                                                .width(130.0)
                                                 .open(self.model_status_menu_open)
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let next = !this.model_status_menu_open;
@@ -1682,7 +2213,7 @@ impl SettingsView {
                                             .children(self.model_status_menu_open.then(|| {
                                                 SonaDropdownMenu::new(
                                                     "model-filter-status-menu",
-                                                    140.0,
+                                                    144.0,
                                                 )
                                                 .options(status_filter_opts)
                                             })),
@@ -1695,7 +2226,7 @@ impl SettingsView {
                                                     "model-filter-tag",
                                                     tag_filter_label,
                                                 )
-                                                .width(114.0)
+                                                .width(120.0)
                                                 .open(self.model_tag_menu_open)
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let next = !this.model_tag_menu_open;
@@ -1715,7 +2246,8 @@ impl SettingsView {
                                     .child(
                                         h_flex()
                                             .flex_1()
-                                            .min_w(px(150.0))
+                                            .min_w(px(160.0))
+                                            .max_w(px(300.0))
                                             .h(px(36.0))
                                             .px(px(10.0))
                                             .gap(px(6.0))
@@ -1751,82 +2283,179 @@ impl SettingsView {
                             )
                             // 6 Category Accordions
                             .children(categories.into_iter().map(|(cat_key, cat_title, idx)| {
-                                let cat_models: Vec<&ModelSummary> = self
-                                    .models
+                                // Unfiltered section totals drive the accordion header status badge
+                                // matching Tauri's `getSectionStatus`.
+                                let all_in_cat: Vec<&PresetModel> = catalog
                                     .iter()
-                                    .filter(|m| categorize(m) == cat_key && matches_filter(m))
+                                    .filter(|m| preset_model_category(m) == Some(cat_key))
                                     .collect();
-                                let installed_in_cat =
-                                    cat_models.iter().filter(|m| m.installed).count();
-                                let status_badge = if installed_in_cat > 0 {
+                                let downloading_in_cat = all_in_cat
+                                    .iter()
+                                    .find_map(|m| self.model_downloads.get(m.id.as_str()));
+                                let installed_in_cat = all_in_cat
+                                    .iter()
+                                    .filter(|m| installed_ids.contains(m.id.as_str()))
+                                    .count();
+                                let status_badge = if let Some(dl) = downloading_in_cat {
+                                    let badge_text = SharedString::from(
+                                        tr("settings.downloading_progress", "Downloading (%{}%)")
+                                            .replacen(
+                                                "%{}",
+                                                &(dl.progress.round() as u32).to_string(),
+                                                1,
+                                            ),
+                                    );
                                     sona_status_badge(
-                                        if cat_key == "vad"
-                                            || cat_key == "punctuation"
-                                            || cat_key == "alignment"
-                                        {
-                                            SharedString::from("Ready")
-                                        } else {
-                                            SharedString::from(format!(
-                                                "{installed_in_cat} installed"
-                                            ))
-                                        },
+                                        badge_text,
+                                        SonaBadgeTone::Pending,
+                                        None,
+                                        tokens,
+                                    )
+                                } else if installed_in_cat > 0 {
+                                    let badge_text = if cat_key == "vad"
+                                        || cat_key == "punctuation"
+                                        || cat_key == "alignment"
+                                    {
+                                        tr("common.ready", "Ready")
+                                    } else {
+                                        SharedString::from(
+                                            tr("settings.installed_count", "%{} installed")
+                                                .replacen("%{}", &installed_in_cat.to_string(), 1),
+                                        )
+                                    };
+                                    sona_status_badge(
+                                        badge_text,
                                         SonaBadgeTone::Ready,
                                         None,
                                         tokens,
                                     )
                                 } else {
                                     sona_status_badge(
-                                        "Not installed",
+                                        tr("settings.not_installed", "Not installed"),
                                         SonaBadgeTone::Off,
                                         None,
                                         tokens,
                                     )
                                 };
 
-                                let cards: Vec<gpui_kit::AnyElement> = if cat_models.is_empty() {
+                                // Group filtered models by `group_id` preserving catalog order.
+                                let mut groups: Vec<(&str, Vec<&PresetModel>)> = Vec::new();
+                                for m in all_in_cat.into_iter().filter(|m| matches_preset_filter(m))
+                                {
+                                    let group_key = m.group_id.as_deref().unwrap_or(m.id.as_str());
+                                    if let Some((_, list)) =
+                                        groups.iter_mut().find(|(k, _)| *k == group_key)
+                                    {
+                                        list.push(m);
+                                    } else {
+                                        groups.push((group_key, vec![m]));
+                                    }
+                                }
+
+                                let cards: Vec<AnyElement> = if groups.is_empty() {
                                     vec![
                                         div()
-                                            .py(px(10.0))
-                                            .text_size(px(13.0))
+                                            .px(px(24.0))
+                                            .py(px(16.0))
+                                            .rounded(px(RADIUS_MD))
+                                            .bg(tokens.bg_primary)
+                                            .text_size(px(12.8))
                                             .text_color(tokens.text_muted)
-                                            .child("No matching models")
+                                            .child(tr(
+                                                "settings.model_filter_no_match",
+                                                "No matching models",
+                                            ))
                                             .into_any_element(),
                                     ]
                                 } else {
-                                    cat_models
+                                    groups
                                         .into_iter()
                                         .enumerate()
-                                        .map(|(m_ix, m)| {
-                                            let logo = model_brand_logo(m);
-                                            let engine = model_engine_label(m);
-                                            let (acc, spd) = model_ratings(m);
+                                        .map(|(g_ix, (_, models))| {
+                                            let base = models[0];
+                                            let is_multi = models.len() > 1;
                                             let is_asr = cat_key == "asr";
-                                            let status_chip = if m.installed {
-                                                sona_status_badge(
-                                                    "Installed",
-                                                    SonaBadgeTone::Ready,
-                                                    Some(IconName::Check),
-                                                    tokens,
-                                                )
+                                            let logo = if is_asr {
+                                                preset_model_brand_logo(base)
                                             } else {
-                                                sona_status_badge(
-                                                    "Not installed",
-                                                    SonaBadgeTone::Neutral,
-                                                    None,
-                                                    tokens,
-                                                )
+                                                None
                                             };
+
+                                            let mut all_languages: Vec<String> = Vec::new();
+                                            let mut all_modes: Vec<String> = Vec::new();
+                                            let mut all_labels: Vec<ModelLabel> = Vec::new();
+                                            let mut any_recommended = false;
+                                            let mut installed_in_group = 0usize;
+                                            for m in &models {
+                                                if installed_ids.contains(m.id.as_str()) {
+                                                    installed_in_group += 1;
+                                                }
+                                                if m.is_recommended.unwrap_or(false) {
+                                                    any_recommended = true;
+                                                }
+                                                for lang in &m.languages {
+                                                    if !all_languages.contains(lang) {
+                                                        all_languages.push(lang.clone());
+                                                    }
+                                                }
+                                                if let Some(modes) = &m.modes {
+                                                    for mode in modes {
+                                                        if !all_modes.contains(mode) {
+                                                            all_modes.push(mode.clone());
+                                                        }
+                                                    }
+                                                }
+                                                for label in &m.labels {
+                                                    if !all_labels.contains(label) {
+                                                        all_labels.push(*label);
+                                                    }
+                                                }
+                                            }
+
+                                            let first_rating =
+                                                base.ratings.map(|r| (r.accuracy, r.speed));
+                                            let distinct_variant_ratings = is_multi
+                                                && models.iter().any(|m| {
+                                                    m.ratings.map(|r| (r.accuracy, r.speed))
+                                                        != first_rating
+                                                });
+
+                                            let family_desc_key = if is_multi
+                                                && base.group_id.as_deref() == Some("whisper")
+                                            {
+                                                "settings.descriptions.whisper_family"
+                                            } else {
+                                                base.description.as_str()
+                                            };
+
+                                            let display_name = if !is_multi {
+                                                match base.version_label.as_deref() {
+                                                    Some(ver) if !ver.is_empty() => {
+                                                        format!("{} · {ver}", base.name)
+                                                    }
+                                                    _ => base.name.clone(),
+                                                }
+                                            } else {
+                                                base.name.clone()
+                                            };
+
+                                            let base_acc = base.ratings.and_then(|r| r.accuracy);
+                                            let base_spd = base.ratings.and_then(|r| r.speed);
 
                                             v_flex()
                                                 .w_full()
-                                                .p(px(20.0))
+                                                .p(px(24.0))
                                                 .gap(px(12.0))
                                                 .rounded(px(RADIUS_MD))
                                                 .bg(tokens.bg_elevated)
                                                 .border_1()
                                                 .border_color(tokens.border)
                                                 .shadow(tokens.shadow_sm())
-                                                // Header: Logo + Name + Language pills | Status chip
+                                                .hover(move |s| {
+                                                    s.border_color(tokens.border_hover)
+                                                        .shadow(tokens.shadow_md())
+                                                })
+                                                // Header: Logo + Name + LanguageBadges | StatusChip
                                                 .child(
                                                     h_flex()
                                                         .w_full()
@@ -1848,6 +2477,9 @@ impl SettingsView {
                                                                             .border_1()
                                                                             .border_color(
                                                                                 tokens.border,
+                                                                            )
+                                                                            .shadow(
+                                                                                tokens.shadow_xs(),
                                                                             )
                                                                             .overflow_hidden()
                                                                             .flex_shrink_0()
@@ -1875,136 +2507,333 @@ impl SettingsView {
                                                                                         .text_primary,
                                                                                 )
                                                                                 .child(
-                                                                                    m.name.clone(),
+                                                                                    display_name,
                                                                                 ),
                                                                         )
                                                                         .children(
-                                                                            m.languages
-                                                                                .iter()
-                                                                                .take(4)
-                                                                                .map(|lang| {
-                                                                                    div()
-                                                                                        .h(px(20.0))
-                                                                                        .px(px(7.0))
-                                                                                        .rounded_full()
-                                                                                        .bg(tokens.bg_secondary)
-                                                                                        .flex()
-                                                                                        .items_center()
-                                                                                        .text_size(px(11.0))
-                                                                                        .text_color(tokens.text_secondary)
-                                                                                        .child(lang.to_uppercase())
-                                                                                }),
+                                                                            render_language_badges(
+                                                                                &all_languages,
+                                                                                tokens,
+                                                                            ),
                                                                         ),
                                                                 ),
                                                         )
-                                                        .child(status_chip),
-                                                )
-                                                // Description
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.5))
-                                                        .text_color(tokens.text_muted)
-                                                        .child(format!(
-                                                            "{} · Local {} model ({})",
-                                                            m.id, engine, m.model_type
+                                                        .child(render_model_status_chip(
+                                                            installed_in_group,
+                                                            models.len(),
+                                                            models.iter().find_map(|m| {
+                                                                self.model_downloads
+                                                                    .get(m.id.as_str())
+                                                                    .map(|dl| dl.progress)
+                                                            }),
+                                                            tokens,
                                                         )),
                                                 )
-                                                // Footer: Semantic tags + Ratings | Size + Action
+                                                // Description (localized from preset-models.json)
                                                 .child(
-                                                    h_flex()
-                                                        .w_full()
-                                                        .justify_between()
-                                                        .items_center()
-                                                        .gap(px(12.0))
-                                                        .child(
-                                                            h_flex()
-                                                                .gap(px(8.0))
-                                                                .items_center()
-                                                                .flex_wrap()
-                                                                .children(
-                                                                    m.modes.iter().map(|mode| {
-                                                                        let label = if mode
-                                                                            == "streaming"
-                                                                            || mode == "live"
-                                                                        {
-                                                                            "Live"
-                                                                        } else {
-                                                                            "Batch"
-                                                                        };
-                                                                        div()
-                                                                            .h(px(20.0))
-                                                                            .px(px(8.0))
-                                                                            .rounded_full()
-                                                                            .bg(tokens.info_bg)
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .text_size(px(11.0))
-                                                                            .font_weight(
-                                                                                FontWeight::MEDIUM,
-                                                                            )
-                                                                            .text_color(tokens.info)
-                                                                            .child(label)
-                                                                    }),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .h(px(20.0))
-                                                                        .px(px(8.0))
-                                                                        .rounded_full()
-                                                                        .bg(tokens.bg_tertiary)
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .text_size(px(11.0))
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .text_color(
-                                                                            tokens.text_secondary,
-                                                                        )
-                                                                        .child(engine),
-                                                                )
-                                                                .when(is_asr, |row| {
-                                                                    row.child(render_rating_meter(
-                                                                        "Accuracy", acc, tokens,
-                                                                    ))
-                                                                    .child(render_rating_meter(
-                                                                        "Speed", spd, tokens,
-                                                                    ))
-                                                                }),
-                                                        )
-                                                        .child(
-                                                            h_flex()
-                                                                .gap(px(10.0))
-                                                                .items_center()
-                                                                .child(
-                                                                    div()
-                                                                        .text_size(px(12.5))
-                                                                        .text_color(
-                                                                            tokens.text_muted,
-                                                                        )
-                                                                        .child(m.size.clone()),
-                                                                )
-                                                                .child(if m.installed {
-                                                                    SonaButton::new(
-                                                                        SharedString::from(format!(
-                                                                            "model-del-{cat_key}-{m_ix}"
-                                                                        )),
-                                                                    )
-                                                                    .ghost()
-                                                                    .sm()
-                                                                    .icon(IconName::Delete)
-                                                                } else {
-                                                                    SonaButton::new(
-                                                                        SharedString::from(format!(
-                                                                            "model-dl-{cat_key}-{m_ix}"
-                                                                        )),
-                                                                    )
-                                                                    .ghost()
-                                                                    .sm()
-                                                                    .icon(IconName::Download)
-                                                                }),
-                                                        ),
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .text_color(tokens.text_muted)
+                                                        .child(tr(
+                                                            family_desc_key,
+                                                            family_desc_key,
+                                                        )),
                                                 )
+                                                // Multi-version family tags row
+                                                .when(is_multi, |card| {
+                                                    card.child(
+                                                        h_flex()
+                                                            .w_full()
+                                                            .justify_between()
+                                                            .items_center()
+                                                            .gap(px(12.0))
+                                                            .flex_wrap()
+                                                            .children(render_model_tags(
+                                                                &all_modes,
+                                                                None,
+                                                                &all_labels,
+                                                                any_recommended,
+                                                                tokens,
+                                                            ))
+                                                            .when(
+                                                                !distinct_variant_ratings,
+                                                                |row| {
+                                                                    row.children(
+                                                                        render_rating_meters(
+                                                                            base_acc, base_spd,
+                                                                            tokens,
+                                                                        ),
+                                                                    )
+                                                                },
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        v_flex().w_full().children(
+                                                            models.iter().enumerate().map(
+                                                                |(v_ix, variant)| {
+                                                                    let is_installed =
+                                                                        installed_ids.contains(
+                                                                            variant.id.as_str(),
+                                                                        );
+                                                                    let dl_state = self
+                                                                        .model_downloads
+                                                                        .get(variant.id.as_str());
+                                                                    let is_downloading =
+                                                                        dl_state.is_some();
+                                                                    let act_id =
+                                                                        variant.id.clone();
+                                                                    let act_name =
+                                                                        variant.name.clone();
+                                                                    let ver_label = variant
+                                                                        .version_label
+                                                                        .clone()
+                                                                        .unwrap_or_else(|| {
+                                                                            variant.name.clone()
+                                                                        });
+                                                                    let v_acc = variant
+                                                                        .ratings
+                                                                        .and_then(|r| r.accuracy);
+                                                                    let v_spd = variant
+                                                                        .ratings
+                                                                        .and_then(|r| r.speed);
+                                                                    v_flex()
+                                                                        .w_full()
+                                                                        .px(px(6.0))
+                                                                        .py(px(10.0))
+                                                                        .mx(px(-6.0))
+                                                                        .gap(px(8.0))
+                                                                        .rounded(px(RADIUS_SM))
+                                                                        .when(v_ix > 0, |r| {
+                                                                            r.border_t_1()
+                                                                                .border_color(
+                                                                                    tokens.border,
+                                                                                )
+                                                                        })
+                                                                        .hover(move |s| {
+                                                                            s.bg(tokens.bg_hover)
+                                                                        })
+                                                                        .child(
+                                                                    h_flex()
+                                                                        .w_full()
+                                                                        .justify_between()
+                                                                        .items_center()
+                                                                        .gap(px(12.0))
+                                                                        .flex_wrap()
+                                                                        .child(
+                                                                            h_flex()
+                                                                                .gap(px(8.0))
+                                                                                .items_center()
+                                                                                .flex_wrap()
+                                                                                .child(
+                                                                                    div()
+                                                                                        .text_size(
+                                                                                            px(13.1),
+                                                                                        )
+                                                                                        .font_weight(
+                                                                                            FontWeight::MEDIUM,
+                                                                                        )
+                                                                                        .text_color(
+                                                                                            tokens
+                                                                                                .text_primary,
+                                                                                        )
+                                                                                        .child(
+                                                                                            ver_label,
+                                                                                        ),
+                                                                                )
+                                                                                .child(
+                                                                                    render_model_tag_pill(
+                                                                                        SharedString::from(
+                                                                                            preset_engine_label(
+                                                                                                variant,
+                                                                                            ),
+                                                                                        ),
+                                                                                        tokens
+                                                                                            .bg_tertiary,
+                                                                                        tokens
+                                                                                            .text_secondary,
+                                                                                        true,
+                                                                                    ),
+                                                                                )
+                                                                                .when(
+                                                                                    distinct_variant_ratings,
+                                                                                    |r| {
+                                                                                        r.children(
+                                                                                            render_rating_meters(
+                                                                                                v_acc,
+                                                                                                v_spd,
+                                                                                                tokens,
+                                                                                            ),
+                                                                                        )
+                                                                                    },
+                                                                                )
+                                                                                .when(
+                                                                                    is_installed,
+                                                                                    |r| {
+                                                                                        r.child(
+                                                                                            Icon::new(
+                                                                                                IconName::Check,
+                                                                                            )
+                                                                                            .size(px(13.0))
+                                                                                            .text_color(
+                                                                                                tokens.success,
+                                                                                            ),
+                                                                                        )
+                                                                                    },
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            h_flex()
+                                                                                .gap(px(12.0))
+                                                                                .items_center()
+                                                                                .child(
+                                                                                    div()
+                                                                                        .text_size(
+                                                                                            px(12.0),
+                                                                                        )
+                                                                                        .text_color(
+                                                                                            tokens
+                                                                                                .text_muted,
+                                                                                        )
+                                                                                        .child(
+                                                                                            variant
+                                                                                                .size
+                                                                                                .clone(),
+                                                                                        ),
+                                                                                )
+                                                                                .child(
+                                                                                    render_model_action_button(
+                                                                                        SharedString::from(
+                                                                                            format!(
+                                                                                                "model-act-{cat_key}-{g_ix}-{v_ix}"
+                                                                                            ),
+                                                                                        ),
+                                                                                        is_installed,
+                                                                                        is_downloading,
+                                                                                    )
+                                                                                    .on_click(
+                                                                                        cx.listener(
+                                                                                            move |this, _, window, cx| {
+                                                                                                if is_installed {
+                                                                                                    this.confirm_delete_model(
+                                                                                                        act_id.clone(),
+                                                                                                        act_name.clone(),
+                                                                                                        window,
+                                                                                                        cx,
+                                                                                                    );
+                                                                                                } else if is_downloading {
+                                                                                                    this.cancel_model_download(&act_id, cx);
+                                                                                                } else {
+                                                                                                    this.start_model_download(act_id.clone(), cx);
+                                                                                                }
+                                                                                            },
+                                                                                        ),
+                                                                                    ),
+                                                                                ),
+                                                                        ),
+                                                                        )
+                                                                        .when_some(dl_state, |col, dl| {
+                                                                            col.child(
+                                                                                render_download_progress_mini(
+                                                                                    dl.progress,
+                                                                                    &dl.status,
+                                                                                    tokens,
+                                                                                ),
+                                                                            )
+                                                                        })
+                                                                },
+                                                            ),
+                                                        ),
+                                                    )
+                                                })
+                                                // Single-version footer
+                                                .when(!is_multi, |card| {
+                                                    let is_installed = installed_ids
+                                                        .contains(base.id.as_str());
+                                                    let dl_state = self
+                                                        .model_downloads
+                                                        .get(base.id.as_str());
+                                                    let is_downloading = dl_state.is_some();
+                                                    let act_id = base.id.clone();
+                                                    let act_name = base.name.clone();
+                                                    card.when_some(dl_state, |card, dl| {
+                                                        card.child(render_download_progress_mini(
+                                                            dl.progress,
+                                                            &dl.status,
+                                                            tokens,
+                                                        ))
+                                                    })
+                                                    .child(
+                                                        h_flex()
+                                                            .w_full()
+                                                            .justify_between()
+                                                            .items_center()
+                                                            .gap(px(12.0))
+                                                            .flex_wrap()
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap(px(12.0))
+                                                                    .items_center()
+                                                                    .flex_wrap()
+                                                                    .children(render_model_tags(
+                                                                        &all_modes,
+                                                                        Some(preset_engine_label(
+                                                                            base,
+                                                                        )),
+                                                                        &all_labels,
+                                                                        any_recommended,
+                                                                        tokens,
+                                                                    ))
+                                                                    .children(
+                                                                        render_rating_meters(
+                                                                            base_acc, base_spd,
+                                                                            tokens,
+                                                                        ),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap(px(12.0))
+                                                                    .items_center()
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(12.0))
+                                                                            .text_color(
+                                                                                tokens.text_muted,
+                                                                            )
+                                                                            .child(
+                                                                                base.size.clone(),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        render_model_action_button(
+                                                                            SharedString::from(
+                                                                                format!(
+                                                                                    "model-act-{cat_key}-{g_ix}"
+                                                                                ),
+                                                                            ),
+                                                                            is_installed,
+                                                                            is_downloading,
+                                                                        )
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, window, cx| {
+                                                                                if is_installed {
+                                                                                    this.confirm_delete_model(
+                                                                                        act_id.clone(),
+                                                                                        act_name.clone(),
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                } else if is_downloading {
+                                                                                    this.cancel_model_download(&act_id, cx);
+                                                                                } else {
+                                                                                    this.start_model_download(act_id.clone(), cx);
+                                                                                }
+                                                                            },
+                                                                        )),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                })
                                                 .into_any_element()
                                         })
                                         .collect()
@@ -2036,7 +2865,7 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Cloud,
-                        "Online Model Management",
+                        tr("settings.online_model_management", "Online Model Management"),
                         None,
                         tokens,
                     ))
@@ -2466,7 +3295,7 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Play,
-                        "Transcription Settings",
+                        tr("settings.transcription_settings", "Transcription Settings"),
                         Some(SharedString::from(
                             "Configure post-processing, concurrency, hardware acceleration, and VRAM residency.",
                         )),
@@ -2475,7 +3304,7 @@ impl SettingsView {
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Inverse Text Normalization (ITN)",
+                                tr("settings.itn_title", "Inverse Text Normalization (ITN)"),
                                 Some(SharedString::from(
                                     "Convert spoken numbers, dates, and currencies into formatted written form.",
                                 )),
@@ -2490,9 +3319,13 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Max Concurrent Batch Tasks",
-                                Some(SharedString::from(
-                                    "Maximum number of batch files transcribed simultaneously (1–4).",
+                                tr(
+                                    "settings.max_concurrent_label",
+                                    "Max Concurrent Transcriptions",
+                                ),
+                                Some(tr(
+                                    "settings.max_concurrent_hint",
+                                    "Number of files to transcribe concurrently.",
                                 )),
                                 h_flex()
                                     .gap(px(6.0))
@@ -2550,8 +3383,9 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "GPU Acceleration",
-                                Some(SharedString::from(
+                                tr("settings.gpu_acceleration_label", "GPU Acceleration"),
+                                Some(tr(
+                                    "settings.gpu_acceleration_hint",
                                     "Hardware acceleration for local models. Vulkan is for Windows/Linux, Metal is for Apple Silicon.",
                                 )),
                                 div()
@@ -2578,7 +3412,10 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Local Model & Memory Management",
+                                tr(
+                                    "settings.llm.local_model_pool_title",
+                                    "Local Model & Memory Management",
+                                ),
                                 Some(SharedString::from(local_pool_summary)),
                                 SonaButton::new("settings-models-manage-vram")
                                     .secondary()
@@ -2805,9 +3642,13 @@ impl SettingsView {
                 .child(match prompts_subtab {
                     1 => Self::section_card(tokens)
                         .child(Self::setting_row_h(
-                            "Default Target Language",
-                            Some(SharedString::from(
-                                "Default destination language when translating transcripts from the toolbar.",
+                            tr(
+                                "settings.translation_default_language_title",
+                                "Default Target Language",
+                            ),
+                            Some(tr(
+                                "settings.translation_default_language_hint",
+                                "Default target language used when initiating transcript translation.",
                             )),
                             div()
                                 .relative()
@@ -2886,7 +3727,7 @@ impl SettingsView {
                 .gap(px(16.0))
                 .child(Self::section_header(
                     IconName::Users,
-                    "Speaker Profiles",
+                    tr("settings.speaker_profiles_title", "Speaker Profiles"),
                     Some(SharedString::from(
                         "Enroll voiceprint samples so diarized turns automatically resolve to known speakers.",
                     )),
@@ -2936,7 +3777,7 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Book,
-                        "Unified Dictionary",
+                        tr("settings.unified_dictionary_title", "Unified Dictionary"),
                         Some(SharedString::from(
                             "Manage global terms, text replacements, and project-specific vocabularies in one unified, human-readable format.",
                         )),

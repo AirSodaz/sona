@@ -25,7 +25,8 @@ use sona_desktop_runtime::{
 };
 
 use crate::components::sona::{
-    SonaButton, SonaDropdownMenu, SonaDropdownOption, SonaSelectTrigger, SonaSwitch,
+    SonaButton, SonaDropdownMenu, SonaDropdownOption, SonaScrollableElement as _,
+    SonaSelectTrigger, SonaSwitch,
 };
 use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
 use crate::i18n::tr;
@@ -1049,10 +1050,9 @@ impl CreateWorkspaceView {
             )
             .child(
                 v_flex()
-                    .id("batch-queue-items-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .sona_overflow_y_scroll("batch-queue-items-scroll")
                     .gap(px(8.0))
                     .children(self.queue_items.iter().map(|item| {
                         let id_run = item.id.clone();
@@ -1214,13 +1214,13 @@ impl CreateWorkspaceView {
                 let cur_lang = self.options.source_language.clone();
 
                 let model_options: Vec<SonaDropdownOption> = [
-                    "sensevoice-small",
-                    "whisper-large-v3-turbo",
-                    "paraformer-zh-streaming",
-                    "whisper-medium",
+                    ("sensevoice-small", "sona/models/sensevoice.png", "ONNX"),
+                    ("whisper-large-v3-turbo", "sona/models/whisper.png", "ONNX"),
+                    ("paraformer-zh-streaming", "sona/models/paraformer.png", "ONNX"),
+                    ("whisper-medium", "sona/models/whisper.png", "ONNX"),
                 ]
                 .into_iter()
-                .map(|mid| {
+                .map(|(mid, logo, engine)| {
                     SonaDropdownOption::new(
                         SharedString::from(format!("param-model-opt-{mid}")),
                         mid,
@@ -1228,6 +1228,11 @@ impl CreateWorkspaceView {
                         cx.listener(move |this, _, _, cx| {
                             this.set_selected_model(mid, cx);
                         }),
+                    )
+                    .logo(logo)
+                    .badge(
+                        engine,
+                        crate::components::sona::SonaBadgeTone::Neutral,
                     )
                 })
                 .collect();
@@ -1318,9 +1323,10 @@ impl CreateWorkspaceView {
                                             })),
                                         )
                                         .children(param_model_open.then(|| {
-                                            SonaDropdownMenu::new("opt-model-select-menu", 200.0)
+                                            SonaDropdownMenu::new("opt-model-select-menu", 260.0)
                                                 .align_right(true)
                                                 .drop_up(true)
+                                                .searchable(true)
                                                 .options(model_options)
                                         })),
                                 ),
@@ -1460,9 +1466,10 @@ impl CreateWorkspaceView {
                                             })),
                                         )
                                         .children(param_lang_open.then(|| {
-                                            SonaDropdownMenu::new("opt-source-lang-menu", 160.0)
+                                            SonaDropdownMenu::new("opt-source-lang-menu", 200.0)
                                                 .align_right(true)
                                                 .drop_up(true)
+                                                .searchable(true)
                                                 .options(lang_options)
                                         })),
                                 ),

@@ -23,7 +23,8 @@ use super::rich_editor::{
     serialize_lexical_html,
 };
 use crate::components::sona::{
-    SonaButton, SonaContextMenu, SonaContextMenuItem, SonaPopoverSurface, SonaSwitch,
+    SonaButton, SonaContextMenu, SonaContextMenuItem, SonaPopoverSurface,
+    SonaScrollableElement as _, SonaSwitch,
 };
 use crate::components::{AudioPlayerBar, open_export_dialog};
 use crate::i18n::tr;
@@ -1661,9 +1662,8 @@ impl TranscriptWorkbench {
                             )
                             .child(
                                 v_flex()
-                                    .id("translate-lang-options-scroll")
                                     .max_h(px(192.0))
-                                    .overflow_y_scroll()
+                                    .sona_overflow_y_scroll("translate-lang-options-scroll")
                                     .gap(px(2.0))
                                     .when(!common_opts.is_empty(), |list| {
                                         list.child(
@@ -3100,9 +3100,8 @@ impl TranscriptWorkbench {
             .w_full()
             .child(
                 v_flex()
-                    .id("transcript-segments-scroll")
                     .size_full()
-                    .overflow_y_scroll()
+                    .sona_overflow_y_scroll("transcript-segments-scroll")
                     .px(px(16.0))
                     .pb(px(80.0))
                     .child(div().w_full().h(px(56.0)).flex_shrink_0())

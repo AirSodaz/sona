@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sona_core::automation::repository::AutomationRuleRecord;
 
-use crate::components::sona::{SonaButton, SonaSwitch};
+use crate::components::sona::{SonaButton, SonaScrollableElement as _, SonaSwitch};
 use crate::components::MainWorkspaceStage;
 use crate::i18n::tr;
 use crate::overlays::{
@@ -1303,11 +1303,10 @@ impl Render for ToolsView {
             .bg(tokens.bg_secondary)
             .child(
                 v_flex()
-                    .id("tools-sidebar-scroll")
                     .w(px(350.0))
                     .flex_shrink_0()
                     .h_full()
-                    .overflow_y_scroll()
+                    .sona_overflow_y_scroll("tools-sidebar-scroll")
                     .p(px(12.0))
                     .gap(px(4.0))
                     .bg(tokens.bg_secondary)
@@ -1316,9 +1315,8 @@ impl Render for ToolsView {
             .child(
                 MainWorkspaceStage::new().child(
                     v_flex()
-                        .id("tools-detail-scroll")
                         .size_full()
-                        .overflow_y_scroll()
+                        .sona_overflow_y_scroll("tools-detail-scroll")
                         .px(px(44.0))
                         .py(px(32.0))
                         .child(

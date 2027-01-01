@@ -34,7 +34,7 @@ pub fn open_release_notes_dialog(
                     div()
                         .text_size(px(18.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("release_notes.title", "Release Notes")),
+                        .child(tr("settings.update_release_notes_btn", "Release notes")),
                 )
                 .child(sona_status_badge(
                     SharedString::from(format!("v{version} · {channel}")),

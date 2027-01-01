@@ -23,9 +23,9 @@ use sona_core::transcription::transcript::{SpeakerTag, TranscriptSegment};
 
 use crate::components::sona::{
     SonaBadgeTone, SonaButton, SonaDialogVariant, SonaDropdownMenu, SonaDropdownOption, SonaModal,
-    SonaModalSize, SonaPanelModal, SonaPanelModalSize, SonaPopoverSurface, SonaSegmentedTabItem,
-    SonaSegmentedTabs, SonaSelectTrigger, SonaSwitch, open_flush_dialog, open_sona_alert,
-    open_sona_confirm, sona_status_badge,
+    SonaModalSize, SonaPanelModal, SonaPanelModalSize, SonaPopoverSurface, SonaScrollableElement as _,
+    SonaSegmentedTabItem, SonaSegmentedTabs, SonaSelectTrigger, SonaSwitch, open_flush_dialog,
+    open_sona_alert, open_sona_confirm, sona_status_badge,
 };
 use crate::i18n::tr;
 use crate::runtime::{AppState, RuntimeGlobal};
@@ -1738,11 +1738,10 @@ impl Render for TranscriptSummaryModalView {
             // Body
             .child(
                 v_flex()
-                    .id("summary-modal-body-scroll")
                     .flex_1()
                     .min_h(px(380.0))
                     .w_full()
-                    .overflow_y_scroll()
+                    .sona_overflow_y_scroll("summary-modal-body-scroll")
                     .p(px(24.0))
                     .gap(px(14.0))
                     .bg(tokens.bg_primary)

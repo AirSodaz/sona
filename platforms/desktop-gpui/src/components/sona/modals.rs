@@ -1032,8 +1032,8 @@ impl RenderOnce for SonaAccordion {
                 this.child(
                     v_flex()
                         .w_full()
-                        .p(px(20.0))
-                        .gap(px(14.0))
+                        .p(px(24.0))
+                        .gap(px(16.0))
                         .bg(tokens.bg_secondary)
                         .border_t_1()
                         .border_color(tokens.border)

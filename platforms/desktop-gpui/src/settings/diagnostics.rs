@@ -77,19 +77,19 @@ impl Render for DiagnosticsModalView {
                             IconName::CircleCheck,
                             tokens.success,
                             SonaBadgeTone::Ready,
-                            "Ready",
+                            tr("common.ready", "Ready"),
                         ),
                         DiagnosticSeverity::Warning => (
                             IconName::TriangleAlert,
                             tokens.warning,
                             SonaBadgeTone::Warning,
-                            "Warning",
+                            tr("common.warning", "Warning"),
                         ),
                         DiagnosticSeverity::Error => (
                             IconName::CircleX,
                             tokens.danger,
                             SonaBadgeTone::Missing,
-                            "Issue",
+                            tr("common.error", "Error"),
                         ),
                     };
                     let target_tab = item.suggested_settings_tab.as_deref().map(Self::parse_tab);
@@ -151,7 +151,7 @@ impl Render for DiagnosticsModalView {
                             SonaButton::new(btn_id)
                                 .secondary()
                                 .sm()
-                                .label(tr("common.configure", "Configure"))
+                                .label(tr("settings.title", "Settings"))
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     open_settings_dialog_on_tab(
@@ -192,13 +192,20 @@ impl Render for DiagnosticsModalView {
 
         SonaPanelModal::new(
             "diagnostics-panel-modal",
-            tr("diagnostics.title", "Model & Environment Diagnostics"),
+            tr(
+                "settings.diagnostics.title",
+                "Model & Environment Diagnostics",
+            ),
         )
         .size(SonaPanelModalSize::Settings)
-        .badge(IconName::Activity, "Diagnostics")
-        .description(
-            "Inspect local transcription readiness, installed models, audio paths, and runtime environment checks.",
+        .badge(
+            IconName::Activity,
+            tr("settings.diagnostics.entry_title", "Diagnostics"),
         )
+        .description(tr(
+            "settings.diagnostics.entry_description",
+            "Open a dedicated diagnostics page for the local transcription path, runtime readiness, and packaged environment checks.",
+        ))
         .header_actions(header_actions)
         .meta("Environment", meta_value)
         .on_back(|window, cx| window.close_dialog(cx))

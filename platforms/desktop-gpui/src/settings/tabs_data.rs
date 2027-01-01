@@ -240,8 +240,9 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::SlidersHorizontal,
-                        "Feature Bindings",
-                        Some(SharedString::from(
+                        tr("settings.llm.feature_models", "Feature Bindings"),
+                        Some(tr(
+                            "settings.llm.feature_models_runtime_hint",
                             "Polish, translation, and summary run with the model and temperature configured here.",
                         )),
                         tokens,
@@ -459,6 +460,7 @@ impl SettingsView {
                                                                             340.0,
                                                                         )
                                                                         .align_right(true)
+                                                                        .searchable(true)
                                                                         .options(model_options)
                                                                     },
                                                                 ),
@@ -761,8 +763,9 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::SlidersHorizontal,
-                        "Provider Credentials",
-                        Some(SharedString::from(
+                        tr("settings.llm.credentials_section", "Provider Credentials"),
+                        Some(tr(
+                            "settings.llm.credentials_hint",
                             "Choose which provider credentials to edit. Runtime behavior is determined by the feature bindings above.",
                         )),
                         tokens,
@@ -1091,7 +1094,7 @@ impl SettingsView {
                                                     .border_1()
                                                     .border_color(tokens.border)
                                                     .child(Self::setting_row_h(
-                                                        "Base URL",
+                                                        tr("settings.llm.base_url", "Base URL"),
                                                         None,
                                                         div()
                                                             .w(px(320.0))
@@ -1130,7 +1133,7 @@ impl SettingsView {
                                                     .border_1()
                                                     .border_color(tokens.border)
                                                     .child(Self::setting_row_h(
-                                                        "API Key",
+                                                        tr("settings.llm.api_key", "API Key"),
                                                         None,
                                                         h_flex()
                                                             .gap(px(8.0))
@@ -1315,8 +1318,9 @@ impl SettingsView {
             // 3. Request Timeout (s)
             // ================================================================
             .child(Self::section_card(tokens).child(Self::setting_row_h(
-                "Request Timeout (s)",
-                Some(SharedString::from(
+                tr("settings.llm.timeout_label", "Request Timeout (s)"),
+                Some(tr(
+                    "settings.llm.timeout_hint",
                     "Maximum time allowed for an LLM request to complete, in seconds. Default is 180.",
                 )),
                 h_flex()
@@ -1383,14 +1387,18 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Cpu,
-                        "Local Model & Memory Management",
-                        Some(SharedString::from(
+                        tr(
+                            "settings.llm.local_model_pool_title",
+                            "Local Model & Memory Management",
+                        ),
+                        Some(tr(
+                            "settings.llm.local_model_pool_description",
                             "Configure VRAM cache release strategies for local ASR, LLM, and translation models, and control whether live recording models stay resident.",
                         )),
                         tokens,
                     ))
                     .child(Self::section_card(tokens).child(Self::setting_row_h(
-                        "VRAM Release Mode",
+                        tr("settings.llm.vram_release_mode_title", "VRAM Release Mode"),
                         Some(SharedString::from(local_pool_summary)),
                         SonaButton::new("llm-manage-vram")
                             .secondary()
@@ -1555,7 +1563,7 @@ impl SettingsView {
                 )
         };
 
-        let usage_metric = |icon: IconName, title: &'static str, value: String, detail: &'static str| {
+        let usage_metric = |icon: IconName, title: SharedString, value: String, detail: &'static str| {
             h_flex()
                 .w(px(230.0))
                 .p(px(14.0))
@@ -1616,8 +1624,9 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Folder,
-                        "Storage Locations",
-                        Some(SharedString::from(
+                        tr("settings.storage.locations_title", "Storage Locations"),
+                        Some(tr(
+                            "settings.storage.locations_description",
                             "Manage local storage directories for application data and offline speech recognition models.",
                         )),
                         tokens,
@@ -1651,7 +1660,7 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::HardDrive,
-                        "Data Usage",
+                        tr("settings.storage.usage_title", "Data Usage"),
                         Some(SharedString::from(
                             "Storage is grouped by local audio, SQLite database files, models, temporary files, cache, and other app data.",
                         )),
@@ -1660,7 +1669,7 @@ impl SettingsView {
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Total local usage",
+                                tr("settings.storage.total_usage", "Total local usage"),
                                 Some(SharedString::from(format_bytes(b.total_bytes))),
                                 SonaButton::new("storage-refresh")
                                     .secondary()
@@ -1683,37 +1692,40 @@ impl SettingsView {
                                     .gap(px(12.0))
                                     .child(usage_metric(
                                         IconName::Mic,
-                                        "Audio",
+                                        tr("settings.storage.category_audio", "Audio"),
                                         format_bytes(b.audio_bytes),
                                         "History & speaker samples",
                                     ))
                                     .child(usage_metric(
                                         IconName::Database,
-                                        "Database",
+                                        tr("settings.storage.category_database", "Database"),
                                         format_bytes(b.database_bytes),
                                         "SQLite main & analytics",
                                     ))
                                     .child(usage_metric(
                                         IconName::Box,
-                                        "Models",
+                                        tr("settings.storage.category_models", "Models"),
                                         format_bytes(b.models_bytes),
                                         "Offline ASR & LLM weights",
                                     ))
                                     .child(usage_metric(
                                         IconName::Clock,
-                                        "Temporary",
+                                        tr("settings.storage.category_temporary", "Temporary"),
                                         format_bytes(b.temp_bytes),
                                         "Scratch & partial downloads",
                                     ))
                                     .child(usage_metric(
                                         IconName::Globe,
-                                        "Cache",
+                                        tr(
+                                            "settings.storage.category_webview_cache",
+                                            "WebView Cache",
+                                        ),
                                         "0 B".into(),
                                         "Native GPUI (no WebView)",
                                     ))
                                     .child(usage_metric(
                                         IconName::HardDrive,
-                                        "Other",
+                                        tr("settings.storage.category_other", "Other"),
                                         format_bytes(b.other_bytes),
                                         "Logs & config files",
                                     )),
@@ -1727,7 +1739,7 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Clock,
-                        "History Audio",
+                        tr("settings.storage.history_audio_title", "History Audio"),
                         Some(SharedString::from(
                             "Cleanup affects only managed audio files. Saved transcripts, summaries, and history rows remain available.",
                         )),
@@ -1736,8 +1748,9 @@ impl SettingsView {
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Audio retention",
-                                Some(SharedString::from(
+                                tr("settings.storage.retention_label", "Audio retention"),
+                                Some(tr(
+                                    "settings.storage.retention_hint",
                                     "Automatic cleanup runs after startup and then at most once per day while Sona stays open.",
                                 )),
                                 div()
@@ -1766,12 +1779,18 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Manual cleanup",
-                                Some(SharedString::from(if cleanup_disabled {
-                                    "Select a finite retention period to clean audio now."
+                                tr("settings.storage.manual_cleanup_title", "Manual cleanup"),
+                                Some(if cleanup_disabled {
+                                    tr(
+                                        "settings.storage.manual_cleanup_disabled_hint",
+                                        "Select a finite retention period to clean audio now.",
+                                    )
                                 } else {
-                                    "Preview eligible audio first, then confirm before anything is removed."
-                                })),
+                                    tr(
+                                        "settings.storage.manual_cleanup_hint",
+                                        "Preview eligible audio first, then confirm before anything is removed.",
+                                    )
+                                }),
                                 SonaButton::new("storage-clean-now")
                                     .secondary()
                                     .sm()
@@ -1838,14 +1857,18 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Delete,
-                        "Stored credentials",
+                        tr("settings.storage.credentials_title", "Stored credentials"),
                         None,
                         tokens,
                     ))
                     .child(Self::section_card(tokens).child(Self::setting_row_h(
-                        "Reset stored credentials",
-                        Some(SharedString::from(
-                            "Deletes every stored credential row. Use this when the OS keyring entry is gone and stored secrets can no longer be read.",
+                        tr(
+                            "settings.storage.reset_credentials",
+                            "Reset stored credentials",
+                        ),
+                        Some(tr(
+                            "settings.storage.reset_credentials_confirm",
+                            "Delete all stored credentials? API keys and server tokens are removed and must be entered again.",
                         )),
                         SonaButton::new("storage-reset-credentials")
                             .danger_soft()
@@ -2075,8 +2098,12 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Cloud,
-                        "Storage & Sync Policy",
-                        Some(SharedString::from(
+                        tr(
+                            "settings.sync.policy_section_title",
+                            "Storage & Sync Policy",
+                        ),
+                        Some(tr(
+                            "settings.sync.policy_section_desc",
                             "Configure storage endpoint, automatic sync cadence, and header indicator.",
                         )),
                         tokens,
@@ -2084,7 +2111,10 @@ impl SettingsView {
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Cloud Storage Endpoint",
+                                tr(
+                                    "settings.sync.storage_endpoint_label",
+                                    "Cloud Storage Endpoint",
+                                ),
                                 Some(SharedString::from(if endpoint_val.is_empty() {
                                     "-".to_string()
                                 } else {
@@ -2192,8 +2222,9 @@ impl SettingsView {
                                 )
                             })
                             .child(Self::setting_row_h(
-                                "Automatic Sync",
-                                Some(SharedString::from(
+                                tr("settings.sync.auto_sync_label", "Automatic Sync"),
+                                Some(tr(
+                                    "settings.sync.auto_sync_hint",
                                     "Sync automatically on local changes, startup, and schedule.",
                                 )),
                                 SonaSwitch::new("sync-enabled-switch", self.sync_enabled)
@@ -2485,8 +2516,9 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Globe,
-                        "Network Proxy",
-                        Some(SharedString::from(
+                        tr("settings.network.proxy_section_title", "Network Proxy"),
+                        Some(tr(
+                            "settings.network.proxy_section_desc",
                             "Applies globally to model downloads, client update checks and downloads, online speech/LLM services, cloud sync, and media servers.",
                         )),
                         tokens,
@@ -2494,8 +2526,9 @@ impl SettingsView {
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Proxy Mode",
-                                Some(SharedString::from(
+                                tr("settings.network.proxy_mode", "Proxy Mode"),
+                                Some(tr(
+                                    "settings.network.proxy_mode_hint",
                                     "Choose whether Sona follows the system proxy, connects directly, or routes traffic through a custom HTTP/HTTPS/SOCKS5 proxy.",
                                 )),
                                 div()
@@ -2549,7 +2582,7 @@ impl SettingsView {
                                 ))
                             })
                             .child(Self::setting_row_h(
-                                "Connection Test",
+                                tr("settings.network.proxy_test_title", "Connection Test"),
                                 Some(self.proxy_test_status.clone().unwrap_or_else(|| {
                                     SharedString::from(
                                         "Verify connectivity using the active proxy configuration.",
@@ -2643,8 +2676,12 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Download,
-                        "Download Mirrors",
-                        Some(SharedString::from(
+                        tr(
+                            "settings.network.mirrors_section_title",
+                            "Download Mirrors",
+                        ),
+                        Some(tr(
+                            "settings.network.mirrors_section_desc",
                             "Configure mirrors separately for GitHub and Hugging Face. The GitHub mirror also accelerates client update checks and package downloads.",
                         )),
                         tokens,
@@ -2652,8 +2689,9 @@ impl SettingsView {
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "GitHub Mirror",
-                                Some(SharedString::from(
+                                tr("settings.network.github_mirror", "GitHub Mirror"),
+                                Some(tr(
+                                    "settings.network.github_mirror_hint",
                                     "Used for GitHub-hosted models, CUDA runtime addons, and Sona client update checks & downloads.",
                                 )),
                                 div()
@@ -2690,8 +2728,12 @@ impl SettingsView {
                                 ))
                             })
                             .child(Self::setting_row_h(
-                                "Hugging Face Mirror",
-                                Some(SharedString::from(
+                                tr(
+                                    "settings.network.huggingface_mirror",
+                                    "Hugging Face Mirror",
+                                ),
+                                Some(tr(
+                                    "settings.network.huggingface_mirror_hint",
                                     "Used for Hugging Face-hosted local speech and LLM models.",
                                 )),
                                 div()
@@ -2736,7 +2778,10 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Shield,
-                        "Metered Network Downloads",
+                        tr(
+                            "settings.network.metered_section_title",
+                            "Metered Network Downloads",
+                        ),
                         Some(SharedString::from(
                             "Control large downloads (client update packages, local models, and CUDA runtime addons) when the active connection is metered.",
                         )),
@@ -2745,8 +2790,14 @@ impl SettingsView {
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Current Connection",
-                                Some(SharedString::from("Unmetered Connection")),
+                                tr(
+                                    "settings.network.current_network_status",
+                                    "Current Connection",
+                                ),
+                                Some(tr(
+                                    "settings.network.status_unmetered",
+                                    "Unmetered Connection",
+                                )),
                                 SonaButton::new("net-metered-refresh")
                                     .secondary()
                                     .sm()
@@ -2757,7 +2808,10 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Downloads on Metered Networks",
+                                tr(
+                                    "settings.network.metered_policy",
+                                    "Downloads on Metered Networks",
+                                ),
                                 Some(SharedString::from(
                                     "Choose whether to ask for confirmation, always allow, or block large downloads when connected to a metered network.",
                                 )),

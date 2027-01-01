@@ -21,7 +21,7 @@ use sona_core::history::{
 };
 use sona_core::project::ProjectRecord;
 
-use crate::components::sona::{SonaDropdownMenu, SonaDropdownOption};
+use crate::components::sona::{SonaDropdownMenu, SonaDropdownOption, SonaScrollableElement as _};
 use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
 use crate::i18n::tr;
 use crate::runtime::{AppState, RuntimeGlobal};
@@ -630,10 +630,9 @@ impl ProjectsView {
             )
             .child(
                 v_flex()
-                    .id("projects-rail-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .sona_overflow_y_scroll("projects-rail-list")
                     .px(px(12.0))
                     .pb(px(12.0))
                     .gap(px(2.0))
@@ -1479,10 +1478,9 @@ impl ProjectsView {
         };
 
         v_flex()
-            .id("projects-results-scroll")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .sona_overflow_y_scroll("projects-results-scroll")
             .px(px(24.0))
             .py(px(16.0))
             .children(selection_bar)

@@ -1,5 +1,6 @@
 pub mod generated_tokens;
 
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
     App, BoxShadow, Global, Hsla, Pixels, WindowAppearance, hsla, px, rgb, rgba, transparent_black,
@@ -355,6 +356,7 @@ pub fn apply_sona_theme(preference: ThemePreference, appearance: WindowAppearanc
     Theme::update(cx, |theme| {
         theme.radius = tokens.radius_sm;
         theme.radius_lg = tokens.radius_lg;
+        theme.scrollbar_mode = ScrollbarMode::Always;
 
         let c = &mut theme.colors;
         c.background = tokens.bg_primary;
@@ -403,6 +405,9 @@ pub fn apply_sona_theme(preference: ThemePreference, appearance: WindowAppearanc
         c.chart_3 = tokens.chart_3;
         c.chart_4 = tokens.chart_4;
         c.chart_grid = tokens.chart_grid;
+        c.scrollbar = transparent_black();
+        c.scrollbar_thumb = tokens.text_disabled;
+        c.scrollbar_thumb_hover = tokens.text_muted;
         let _ = (hsla(0., 0., 0., 0.), rgba(0));
     });
 

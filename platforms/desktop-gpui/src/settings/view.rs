@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -16,14 +17,24 @@ use sona_core::network::NetworkProxyMode;
 use sona_desktop_runtime::network::extract_network_settings_from_config;
 use sona_desktop_runtime::{AudioDevicesSnapshot, StorageDiskBreakdown};
 
-use crate::components::sona::SonaButton;
+use crate::components::sona::{
+    SonaButton, SonaDialogVariant, SonaScrollableElement as _, open_sona_confirm,
+};
 use crate::i18n::tr;
 use crate::platform::autostart::is_autostart_enabled;
-use crate::runtime::{AppState, RuntimeGlobal};
+use crate::runtime::{AppState, RuntimeGlobal, TokioRuntimeGlobal};
 use crate::settings::search::{SETTINGS_TAB_GROUPS, SettingsTab, search_settings};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, SonaTheme, SonaThemeTokens};
 
 pub(super) type CloseSettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// In-flight preset model download state tracked by `SettingsView`.
+#[derive(Clone, Debug)]
+pub(super) struct ActiveModelDownload {
+    pub progress: f32,
+    pub status: String,
+    pub cancel: Arc<tokio::sync::Notify>,
+}
 
 /// Configured LLM provider entry editable in Settings -> LLM Service.
 #[derive(Clone, Debug)]
@@ -101,6 +112,8 @@ pub struct SettingsView {
     pub(super) model_search_input: Entity<InputState>,
     pub(super) model_search_query: String,
     pub(super) model_accordions_open: [bool; 6],
+    pub(super) model_downloads: HashMap<String, ActiveModelDownload>,
+    pub(super) model_download_error: Option<(String, String)>,
     pub(super) expanded_cloud_asr: Option<String>,
     pub(super) cloud_asr_api_keys: HashMap<String, String>,
     pub(super) cloud_asr_key_input: Entity<InputState>,
@@ -192,8 +205,12 @@ impl SettingsView {
                 cx.notify();
             }
         });
-        let model_search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
+        let model_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr(
+                "settings.model_filter_search_placeholder",
+                "Search models…",
+            ))
+        });
         let model_search_sub =
             cx.subscribe_in(&model_search_input, window, |this, state, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -410,6 +427,8 @@ impl SettingsView {
             model_search_input,
             model_search_query: String::new(),
             model_accordions_open: [true, false, false, false, false, false],
+            model_downloads: HashMap::new(),
+            model_download_error: None,
             expanded_cloud_asr: None,
             cloud_asr_api_keys: HashMap::new(),
             cloud_asr_key_input,
@@ -573,6 +592,185 @@ impl SettingsView {
             self.storage_breakdown = rt_global.runtime.collect_storage_breakdown();
             cx.notify();
         }
+    }
+
+    pub(super) fn start_model_download(&mut self, model_id: String, cx: &mut Context<Self>) {
+        if self.model_downloads.contains_key(&model_id) {
+            return;
+        }
+        let Some(rt_global) = cx.try_global::<RuntimeGlobal>().cloned() else {
+            self.model_download_error = Some((model_id, "Runtime unavailable".to_string()));
+            cx.notify();
+            return;
+        };
+        let Some(tokio_global) = cx.try_global::<TokioRuntimeGlobal>().cloned() else {
+            self.model_download_error =
+                Some((model_id, "Background runtime unavailable".to_string()));
+            cx.notify();
+            return;
+        };
+        let models_dir = rt_global.runtime.paths().active_models_dir();
+        let resolved =
+            match sona_core::models::downloads::resolve_model_download(&model_id, &models_dir) {
+                Ok(r) => r,
+                Err(err) => {
+                    self.model_download_error = Some((model_id, err.to_string()));
+                    cx.notify();
+                    return;
+                }
+            };
+        let mirror_prefs = sona_model_downloads::parse_download_mirror(&self.github_mirror)
+            .to_preferences();
+        let proxy = sona_core::network::global_network_proxy_config();
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let cancel_worker = cancel.clone();
+
+        self.model_download_error = None;
+        self.model_downloads.insert(
+            model_id.clone(),
+            ActiveModelDownload {
+                progress: 0.0,
+                status: tr("settings.downloading_queued", "Queued").to_string(),
+                cancel,
+            },
+        );
+        cx.notify();
+
+        enum DlMsg {
+            Progress(f32, String),
+            Done(Result<(), String>),
+        }
+        let (tx, rx) = async_channel::unbounded::<DlMsg>();
+        let tx_prog = tx.clone();
+
+        tokio_global.spawn(async move {
+            let result = sona_model_downloads::download_model_with_options(
+                &resolved,
+                cancel_worker,
+                &mirror_prefs,
+                &proxy,
+                move |p| {
+                    let pct = if p.total_bytes > 0 {
+                        (p.downloaded_bytes as f32 / p.total_bytes as f32 * 100.0).clamp(0.0, 100.0)
+                    } else {
+                        0.0
+                    };
+                    let label = match p.stage {
+                        sona_model_downloads::ModelDownloadStage::Downloading => "Downloading",
+                        sona_model_downloads::ModelDownloadStage::Verifying => "Verifying",
+                        sona_model_downloads::ModelDownloadStage::Installing => "Installing",
+                    };
+                    let _ = tx_prog.try_send(DlMsg::Progress(pct, label.to_string()));
+                },
+            )
+            .await;
+            let mapped = result.map(|_| ()).map_err(|err| err.to_string());
+            let _ = tx.try_send(DlMsg::Done(mapped));
+        });
+
+        let mid = model_id;
+        cx.spawn(async move |this, cx| {
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    DlMsg::Progress(pct, status) => {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(entry) = this.model_downloads.get_mut(&mid) {
+                                entry.progress = pct;
+                                entry.status = status;
+                                cx.notify();
+                            }
+                        });
+                    }
+                    DlMsg::Done(res) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.model_downloads.remove(&mid);
+                            match res {
+                                Ok(()) => {
+                                    this.model_download_error = None;
+                                    this.refresh_hardware_and_storage(cx);
+                                }
+                                Err(err) => {
+                                    if !err.to_lowercase().contains("cancel") {
+                                        this.model_download_error = Some((mid.clone(), err));
+                                    }
+                                    cx.notify();
+                                }
+                            }
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn cancel_model_download(&mut self, model_id: &str, cx: &mut Context<Self>) {
+        if let Some(entry) = self.model_downloads.remove(model_id) {
+            entry.cancel.notify_waiters();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn confirm_delete_model(
+        &mut self,
+        model_id: String,
+        model_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rt_global) = cx.try_global::<RuntimeGlobal>().cloned() else {
+            return;
+        };
+        let Some(tokio_global) = cx.try_global::<TokioRuntimeGlobal>().cloned() else {
+            return;
+        };
+        let models_dir = rt_global.runtime.paths().active_models_dir();
+        let ent = cx.entity().clone();
+        let title = tr("common.delete", "Delete");
+        let message = format!("{model_name}?");
+
+        open_sona_confirm(
+            title,
+            SharedString::from(message),
+            None,
+            tr("common.delete", "Delete"),
+            SonaDialogVariant::Error,
+            move |_window, cx| {
+                let dir = models_dir.clone();
+                let mid = model_id.clone();
+                let ent_done = ent.clone();
+                let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+                tokio_global.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        sona_llama_cpp::prune_idle_llm_models();
+                        sona_llama_cpp::prune_idle_llama_models();
+                        sona_model_downloads::delete_installed_model(&dir, &mid)
+                            .map(|_| ())
+                            .map_err(|err| err.to_string())
+                    })
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(|r| r);
+                    let _ = tx.try_send(res);
+                });
+                cx.spawn(async move |cx| {
+                    if let Ok(res) = rx.recv().await {
+                        ent_done.update(cx, |this, cx| match res {
+                            Ok(()) => this.refresh_hardware_and_storage(cx),
+                            Err(err) => {
+                                log::warn!("[Models] Failed to delete model: {err}");
+                                this.model_download_error = Some(("delete".to_string(), err));
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn refresh_local_memory_policy_from_config(&mut self, cx: &mut Context<Self>) {
@@ -922,10 +1120,9 @@ impl SettingsView {
             )
             .child(if searching {
                 v_flex()
-                    .id("settings-search-results")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .sona_overflow_y_scroll("settings-search-results")
                     .px(px(16.0))
                     .gap(px(4.0))
                     .children(if search_hits.is_empty() {
@@ -982,10 +1179,9 @@ impl SettingsView {
                     .into_any_element()
             } else {
                 v_flex()
-                    .id("settings-tabs-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .sona_overflow_y_scroll("settings-tabs-scroll")
                     .px(px(16.0))
                     .pt(px(2.0))
                     .pb(px(16.0))
@@ -1089,26 +1285,42 @@ impl SettingsView {
         let header_title = self.active_tab.label();
         let header_icon = Self::tab_icon(self.active_tab);
         let subtitle = match self.active_tab {
-            SettingsTab::General => "Manage basic application behaviors and appearance.",
-            SettingsTab::Shortcuts => "View application hotkeys.",
-            SettingsTab::About => "",
-            SettingsTab::Microphone => "Configure input devices for voice recording.",
-            SettingsTab::Models => "Manage local transcription models and processing behavior.",
-            SettingsTab::Vocabulary => {
-                "Manage custom vocabulary, hotwords, polish keyword sets, text polish context presets, and summary templates."
+            SettingsTab::General => tr(
+                "settings.general_description",
+                "Manage basic application behaviors and appearance.",
+            ),
+            SettingsTab::Shortcuts => {
+                tr("settings.shortcuts_description", "View application hotkeys.")
             }
-            SettingsTab::LlmService => {
-                "Configure LLM providers and models used for polishing, translating, and summarizing transcripts."
-            }
-            SettingsTab::Storage => {
-                "Review local data usage and clean managed storage without deleting transcript text."
-            }
-            SettingsTab::Sync => {
-                "End-to-end encrypted synchronization across devices with WebDAV."
-            }
-            SettingsTab::Network => {
-                "Configure client-wide network proxy, separate GitHub & Hugging Face download mirrors, and metered-network download rules."
-            }
+            SettingsTab::About => SharedString::from(""),
+            SettingsTab::Microphone => tr(
+                "settings.microphone_description",
+                "Configure input devices for voice recording.",
+            ),
+            SettingsTab::Models => tr(
+                "settings.model_settings_description",
+                "Manage local transcription models and processing behavior.",
+            ),
+            SettingsTab::Vocabulary => tr(
+                "settings.vocabulary_description",
+                "Manage custom vocabulary, hotwords, polish keyword sets, text polish context presets, and summary templates.",
+            ),
+            SettingsTab::LlmService => tr(
+                "settings.llm.description",
+                "Configure LLM providers and models used for polishing, translating, and summarizing transcripts.",
+            ),
+            SettingsTab::Storage => tr(
+                "settings.storage.description",
+                "Review local data usage and clean managed storage without deleting transcript text.",
+            ),
+            SettingsTab::Sync => tr(
+                "settings.sync.page_description",
+                "End-to-end encrypted synchronization across devices with WebDAV.",
+            ),
+            SettingsTab::Network => tr(
+                "settings.network.description",
+                "Configure client-wide network proxy, separate GitHub & Hugging Face download mirrors, and metered-network download rules.",
+            ),
         };
         let on_close = self.on_close.clone();
         let show_page_header = self.active_tab != SettingsTab::About;
@@ -1152,11 +1364,10 @@ impl SettingsView {
             // Scrollable tab host matching `.settings-content-scroll` + `.settings-tab-container`
             .child(
                 v_flex()
-                    .id("settings-detail-scroll")
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
+                    .sona_overflow_y_scroll("settings-detail-scroll")
                     .px(px(32.0))
                     .pb(px(32.0))
                     .child(

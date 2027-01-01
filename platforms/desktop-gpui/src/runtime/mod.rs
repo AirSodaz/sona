@@ -8,7 +8,7 @@ use sona_core::ports::event::{EventEmitterPort, EventError};
 use sona_core::project::ProjectRecord;
 use sona_desktop_runtime::{DesktopRuntime, StorageDirectoriesInfo};
 
-use crate::i18n::Locale;
+use crate::i18n::{Locale, LocalePreference};
 use crate::theme::ThemePreference;
 
 /// Structured event forwarded from `sona-desktop-runtime` into the GPUI main
@@ -157,6 +157,7 @@ pub struct AppState {
     pub history_items: Vec<HistoryItemRecord>,
     pub active_history_id: Option<String>,
     pub theme_preference: ThemePreference,
+    pub locale_preference: LocalePreference,
     pub locale: Locale,
     pub storage_info: Option<StorageDirectoriesInfo>,
     pub build_version: SharedString,
@@ -175,15 +176,17 @@ impl AppState {
             .and_then(|cfg| cfg.get("theme").and_then(Value::as_str))
             .map(ThemePreference::parse)
             .unwrap_or(ThemePreference::Auto);
-        let locale = initial_config
+        let locale_preference = initial_config
             .as_ref()
             .and_then(|cfg| {
-                cfg.get("language")
+                cfg.get("appLanguage")
+                    .or_else(|| cfg.get("language"))
                     .or_else(|| cfg.get("locale"))
                     .and_then(Value::as_str)
             })
-            .map(Locale::parse)
-            .unwrap_or(Locale::Zh);
+            .map(LocalePreference::parse)
+            .unwrap_or(LocalePreference::Auto);
+        let locale = locale_preference.resolve();
         let projects = runtime
             .and_then(|rt| rt.list_projects().ok())
             .unwrap_or_default();
@@ -200,6 +203,7 @@ impl AppState {
             history_items,
             active_history_id: None,
             theme_preference,
+            locale_preference,
             locale,
             storage_info,
             build_version: env!("SONA_DISPLAY_VERSION").into(),

@@ -3,6 +3,7 @@
 //! `context-menu.css`) while keeping `gpui-kit` for underlying interactions.
 
 pub mod modals;
+pub mod scroll;
 
 use std::rc::Rc;
 
@@ -11,15 +12,19 @@ pub use modals::{
     SonaPanelModalSize, SonaSegmentedTabItem, SonaSegmentedTabs, open_flush_dialog,
     open_sona_alert, open_sona_confirm, open_sona_prompt, sona_status_badge,
 };
+pub use scroll::{SonaScrollable, SonaScrollableElement, step_smooth_scroll};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, img, px,
 };
+
+use crate::i18n::tr;
 
 use crate::theme::{
     FONT_SIZE_MD, FONT_SIZE_SM, FONT_SIZE_XS, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL,
@@ -845,6 +850,11 @@ pub struct SonaDropdownOption {
     pub id: ElementId,
     pub label: SharedString,
     pub icon: Option<IconName>,
+    pub logo_path: Option<&'static str>,
+    pub description: Option<SharedString>,
+    pub badge: Option<(SharedString, SonaBadgeTone)>,
+    pub is_online: bool,
+    pub group: Option<SharedString>,
     pub selected: bool,
     pub divider_before: bool,
     pub on_select: ClickHandler,
@@ -861,6 +871,11 @@ impl SonaDropdownOption {
             id: id.into(),
             label: label.into(),
             icon: None,
+            logo_path: None,
+            description: None,
+            badge: None,
+            is_online: false,
+            group: None,
             selected,
             divider_before: false,
             on_select: Rc::new(on_select),
@@ -872,6 +887,36 @@ impl SonaDropdownOption {
         self
     }
 
+    /// Optional 16×16 model or provider brand logo rendered on the left.
+    pub fn logo(mut self, logo_path: &'static str) -> Self {
+        self.logo_path = Some(logo_path);
+        self
+    }
+
+    /// Optional secondary hint text rendered below the label.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Optional trailing compact status/engine badge.
+    pub fn badge(mut self, label: impl Into<SharedString>, tone: SonaBadgeTone) -> Self {
+        self.badge = Some((label.into(), tone));
+        self
+    }
+
+    /// Marks this option as a cloud/online model (renders trailing cloud icon).
+    pub fn online(mut self, is_online: bool) -> Self {
+        self.is_online = is_online;
+        self
+    }
+
+    /// Optional section heading grouping consecutive options together.
+    pub fn group(mut self, group: impl Into<SharedString>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
     pub fn divider_before(mut self, divider: bool) -> Self {
         self.divider_before = divider;
         self
@@ -879,15 +924,18 @@ impl SonaDropdownOption {
 }
 
 /// Floating Apple-style dropdown menu matching Tauri's `Dropdown.tsx` popup,
-/// rendered in a deferred high-priority overlay with `occlude()` and full
-/// click/hover handling.
+/// supporting automatic search (`options.len() > 10` or `.searchable(true)`),
+/// grouping, rich model rows (brand logo, badge, description, online icon),
+/// and smooth scrolling with Sona's thin pill scrollbar.
 #[derive(IntoElement)]
 pub struct SonaDropdownMenu {
     id: ElementId,
     width: f32,
     top_offset: f32,
+    max_height: f32,
     drop_up: bool,
     align_right: bool,
+    searchable: Option<bool>,
     options: Vec<SonaDropdownOption>,
 }
 
@@ -897,14 +945,21 @@ impl SonaDropdownMenu {
             id: id.into(),
             width,
             top_offset: 38.0,
+            max_height: 280.0,
             drop_up: false,
             align_right: false,
+            searchable: None,
             options: Vec::new(),
         }
     }
 
     pub fn top_offset(mut self, offset: f32) -> Self {
         self.top_offset = offset;
+        self
+    }
+
+    pub fn max_height(mut self, max_height: f32) -> Self {
+        self.max_height = max_height;
         self
     }
 
@@ -915,6 +970,12 @@ impl SonaDropdownMenu {
 
     pub fn align_right(mut self, align_right: bool) -> Self {
         self.align_right = align_right;
+        self
+    }
+
+    /// Overrides the automatic `options.len() > 10` search bar rule.
+    pub fn searchable(mut self, searchable: bool) -> Self {
+        self.searchable = Some(searchable);
         self
     }
 
@@ -930,32 +991,113 @@ impl SonaDropdownMenu {
 }
 
 impl RenderOnce for SonaDropdownMenu {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
-        deferred(
-            v_flex()
-                .id(self.id)
-                .occlude()
-                .absolute()
-                .when(self.drop_up, |this| this.bottom(px(self.top_offset)))
-                .when(!self.drop_up, |this| this.top(px(self.top_offset)))
-                .when(self.align_right, |this| this.right_0())
-                .when(!self.align_right, |this| this.left_0())
-                .w(px(self.width))
-                .p(px(5.0))
-                .gap(px(2.0))
-                .rounded(px(RADIUS_MD))
-                .bg(tokens.bg_elevated)
-                .border_1()
-                .border_color(tokens.border)
-                .shadow(box_shadows(SHADOW_XL))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
+        let show_search = self.searchable.unwrap_or(self.options.len() > 10);
+        let menu_id = self.id.clone();
+
+        let search_input = show_search.then(|| {
+            let input = window.use_keyed_state((menu_id.clone(), "search-input"), cx, |window, cx| {
+                InputState::new(window, cx)
+                    .placeholder(tr("common.search_placeholder", "Search..."))
+            });
+            let view = window.current_view();
+            let observed = input.clone();
+            let _ = window.use_keyed_state((menu_id.clone(), "search-sub"), cx, |_, cx| {
+                cx.observe(&observed, move |_, _, cx| {
+                    gpui_kit::App::notify(cx, view);
                 })
-                .children(self.options.into_iter().map(|opt| {
-                    let selected = opt.selected;
-                    let on_select = opt.on_select;
-                    let opt_debug = opt.id.to_string();
+            });
+            input
+        });
+
+        let query = search_input
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+
+        let filtered: Vec<SonaDropdownOption> = if show_search && !query.is_empty() {
+            self.options
+                .into_iter()
+                .filter(|opt| {
+                    opt.label.to_lowercase().contains(&query)
+                        || opt
+                            .description
+                            .as_ref()
+                            .is_some_and(|d| d.to_lowercase().contains(&query))
+                        || opt
+                            .group
+                            .as_ref()
+                            .is_some_and(|g| g.to_lowercase().contains(&query))
+                })
+                .collect()
+        } else {
+            self.options
+        };
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut last_group: Option<SharedString> = None;
+
+        if filtered.is_empty() {
+            let clear_input = search_input.clone();
+            rows.push(
+                v_flex()
+                    .w_full()
+                    .py(px(16.0))
+                    .px(px(12.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .text_color(tokens.text_muted)
+                            .child(tr("common.no_results", "No matching options")),
+                    )
+                    .when(!query.is_empty(), |col| {
+                        col.when_some(clear_input, |col, input| {
+                            col.child(
+                                SonaButton::new((menu_id.clone(), "clear-search"))
+                                    .ghost()
+                                    .xs()
+                                    .label(tr("common.clear_search", "Clear Search"))
+                                    .on_click(move |_, window, cx| {
+                                        input.update(cx, |st, cx| {
+                                            st.set_value("", window, cx);
+                                        });
+                                        window.refresh();
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element(),
+            );
+        } else {
+            for opt in filtered {
+                if let Some(group_label) = opt.group.clone()
+                    && last_group.as_ref() != Some(&group_label)
+                {
+                    rows.push(
+                        div()
+                            .w_full()
+                            .px(px(10.0))
+                            .pt(px(if last_group.is_some() { 8.0 } else { 4.0 }))
+                            .pb(px(3.0))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text_tertiary)
+                            .child(group_label.to_uppercase())
+                            .into_any_element(),
+                    );
+                    last_group = Some(group_label);
+                }
+
+                let selected = opt.selected;
+                let on_select = opt.on_select;
+                let opt_debug = opt.id.to_string();
+                let has_desc = opt.description.is_some();
+
+                rows.push(
                     v_flex()
                         .w_full()
                         .when(opt.divider_before, |this| {
@@ -969,7 +1111,7 @@ impl RenderOnce for SonaDropdownMenu {
                                 .id(opt.id)
                                 .debug_selector(move || opt_debug.clone())
                                 .w_full()
-                                .min_h(px(32.0))
+                                .min_h(px(if has_desc { 42.0 } else { 32.0 }))
                                 .px(px(10.0))
                                 .py(px(6.0))
                                 .gap(px(8.0))
@@ -987,36 +1129,133 @@ impl RenderOnce for SonaDropdownMenu {
                                 })
                                 .hover(move |s| s.bg(tokens.bg_hover))
                                 .on_click(move |ev, window, cx| on_select(ev, window, cx))
-                                .when_some(opt.icon, |this, icon| {
+                                .when_some(opt.logo_path, |this, path| {
                                     this.child(
-                                        Icon::new(icon)
-                                            .size(px(14.0))
-                                            .text_color(tokens.text_secondary),
+                                        div()
+                                            .size(px(18.0))
+                                            .rounded(px(4.0))
+                                            .overflow_hidden()
+                                            .flex_shrink_0()
+                                            .child(img(path).size(px(18.0))),
                                     )
                                 })
+                                .when(opt.logo_path.is_none(), |this| {
+                                    this.when_some(opt.icon, |this, icon| {
+                                        this.child(
+                                            Icon::new(icon)
+                                                .size(px(14.0))
+                                                .text_color(tokens.text_secondary),
+                                        )
+                                    })
+                                })
                                 .child(
-                                    div()
+                                    v_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(FONT_SIZE_SM))
-                                        .font_weight(if selected {
-                                            FontWeight::MEDIUM
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(tokens.text_primary)
-                                        .child(opt.label),
+                                        .gap(px(1.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_size(px(FONT_SIZE_SM))
+                                                .font_weight(if selected {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(tokens.text_primary)
+                                                .child(opt.label),
+                                        )
+                                        .when_some(opt.description, |col, desc| {
+                                            col.child(
+                                                div()
+                                                    .w_full()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .text_size(px(11.0))
+                                                    .text_color(tokens.text_muted)
+                                                    .child(desc),
+                                            )
+                                        }),
                                 )
+                                .when_some(opt.badge, |this, (badge_label, tone)| {
+                                    this.child(sona_status_badge(badge_label, tone, None, tokens))
+                                })
+                                .when(opt.is_online, |this| {
+                                    this.child(
+                                        Icon::new(IconName::Cloud)
+                                            .size(px(14.0))
+                                            .text_color(tokens.text_muted),
+                                    )
+                                })
                                 .children(selected.then(|| {
                                     Icon::new(IconName::Check)
                                         .size(px(13.0))
                                         .text_color(tokens.text_primary)
                                 })),
                         )
-                })),
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let scroll_id = (menu_id.clone(), "options-scroll");
+        let resolved_width = if show_search {
+            self.width.max(220.0)
+        } else {
+            self.width.max(140.0)
+        };
+
+        deferred(
+            v_flex()
+                .id(self.id)
+                .occlude()
+                .absolute()
+                .when(self.drop_up, |this| this.bottom(px(self.top_offset)))
+                .when(!self.drop_up, |this| this.top(px(self.top_offset)))
+                .when(self.align_right, |this| this.right_0())
+                .when(!self.align_right, |this| this.left_0())
+                .w(px(resolved_width))
+                .p(px(5.0))
+                .gap(px(4.0))
+                .rounded(px(RADIUS_MD))
+                .bg(tokens.bg_elevated)
+                .border_1()
+                .border_color(tokens.border)
+                .shadow(box_shadows(SHADOW_XL))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .when_some(search_input, |menu, input| {
+                    menu.child(
+                        div()
+                            .w_full()
+                            .pb(px(4.0))
+                            .border_b_1()
+                            .border_color(tokens.border_subtle)
+                            .child(
+                                Input::new(&input)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .size(px(13.0))
+                                            .text_color(tokens.text_muted),
+                                    ),
+                            ),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_h(px(self.max_height))
+                        .sona_overflow_y_scroll(scroll_id)
+                        .gap(px(2.0))
+                        .children(rows),
+                ),
         )
         .with_priority(50)
     }

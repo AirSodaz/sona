@@ -865,8 +865,23 @@ mod tests {
         click_selector(&mut visual_cx, "settings-locale-select");
         click_selector(&mut visual_cx, "settings-locale-opt-zh");
         assert_eq!(
+            visual_cx.read(|cx| app_state.read(cx).locale_preference),
+            crate::i18n::LocalePreference::Fixed(crate::i18n::Locale::Zh)
+        );
+        assert_eq!(
             visual_cx.read(|cx| app_state.read(cx).locale),
             crate::i18n::Locale::Zh
+        );
+
+        click_selector(&mut visual_cx, "settings-locale-select");
+        click_selector(&mut visual_cx, "settings-locale-opt-auto");
+        assert_eq!(
+            visual_cx.read(|cx| app_state.read(cx).locale_preference),
+            crate::i18n::LocalePreference::Auto
+        );
+        assert_eq!(
+            visual_cx.read(|cx| app_state.read(cx).locale),
+            crate::i18n::detect_system_locale()
         );
     }
 

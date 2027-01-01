@@ -14,6 +14,7 @@ role = "host"
 sona-core = { workspace = true }
 sona-desktop-runtime = { workspace = true }
 sona-llama-cpp = { workspace = true }
+sona-model-downloads = { workspace = true }
 
 # UI framework (GPUI, GPUI Base, GPUI Component, and default icon assets)
 gpui-kit = "1"
@@ -46,6 +47,7 @@ tauri-winres = "0.3"
 winreg = "0.56"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
 ] }

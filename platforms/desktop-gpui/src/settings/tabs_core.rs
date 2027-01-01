@@ -12,7 +12,7 @@ use crate::app::actions::CheckForUpdates;
 use crate::components::sona::{
     SonaButton, SonaDropdownMenu, SonaDropdownOption, SonaSelectTrigger, SonaSwitch,
 };
-use crate::i18n::{Locale, set_locale, tr};
+use crate::i18n::{LocalePreference, set_locale, tr};
 use crate::platform::autostart::set_autostart_enabled;
 use crate::platform::tray::SystemTrayGlobal;
 use crate::platform::{install_native_menus, open_external_url, open_in_system};
@@ -263,30 +263,32 @@ impl SettingsView {
         let tokens = SonaTheme::global(cx).tokens;
         let state = self.app_state.read(cx);
         let current_pref = state.theme_preference;
-        let current_locale = state.locale;
+        let current_locale_pref = state.locale_preference;
         let locale_menu_open = self.locale_menu_open;
         let font_menu_open = self.font_menu_open;
         let log_menu_open = self.log_level_menu_open;
         let selected_font = self.selected_font.clone();
         let app_state_diag = self.app_state.clone();
 
-        let locale_options: Vec<SonaDropdownOption> = Locale::ALL
+        let locale_options: Vec<SonaDropdownOption> = LocalePreference::ALL
             .into_iter()
-            .map(|loc| {
+            .map(|pref| {
                 SonaDropdownOption::new(
-                    SharedString::from(format!("settings-locale-opt-{}", loc.code())),
-                    loc.native_name(),
-                    current_locale == loc,
+                    SharedString::from(format!("settings-locale-opt-{}", pref.code())),
+                    pref.label(),
+                    current_locale_pref == pref,
                     cx.listener(move |this, _, _, cx| {
-                        set_locale(loc, cx);
+                        let resolved = pref.resolve();
+                        set_locale(resolved, cx);
                         install_native_menus(cx);
                         if let Some(tray) = cx.try_global::<SystemTrayGlobal>() {
                             tray.sync_state(false, false);
                         }
-                        this.persist_setting("language", json!(loc.code()), cx);
+                        this.persist_setting("appLanguage", json!(pref.code()), cx);
                         this.locale_menu_open = false;
                         this.app_state.update(cx, |s, cx| {
-                            s.locale = loc;
+                            s.locale_preference = pref;
+                            s.locale = resolved;
                             cx.notify();
                         });
                     }),
@@ -294,46 +296,52 @@ impl SettingsView {
             })
             .collect();
 
-        let font_options: Vec<SonaDropdownOption> = [
-            "System Default",
-            "Inter",
-            "Noto Sans",
-            "Source Han Sans",
-            "JetBrains Mono",
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(ix, font_name)| {
-            let owned = font_name.to_string();
-            SonaDropdownOption::new(
-                SharedString::from(format!("settings-font-opt-{ix}")),
-                font_name,
-                selected_font == font_name,
-                cx.listener(move |this, _, _, cx| {
-                    this.selected_font = owned.clone();
-                    this.font_menu_open = false;
-                    this.persist_setting("font", json!(owned), cx);
-                    cx.notify();
-                }),
-            )
-        })
-        .collect();
+        let font_entries = [
+            ("System Default", tr("settings.font_system", "System Default")),
+            ("Inter", tr("settings.font_sans", "Sans Serif")),
+            ("Noto Sans", tr("settings.font_rounded", "Rounded Sans")),
+            ("Source Han Sans", tr("settings.font_serif", "Serif")),
+            ("JetBrains Mono", tr("settings.font_mono", "Monospace")),
+        ];
+        let selected_font_label = font_entries
+            .iter()
+            .find(|(raw, _)| *raw == selected_font)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| SharedString::from(selected_font.clone()));
+        let font_options: Vec<SonaDropdownOption> = font_entries
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (font_name, display_label))| {
+                let owned = font_name.to_string();
+                SonaDropdownOption::new(
+                    SharedString::from(format!("settings-font-opt-{ix}")),
+                    display_label,
+                    selected_font == font_name,
+                    cx.listener(move |this, _, _, cx| {
+                        this.selected_font = owned.clone();
+                        this.font_menu_open = false;
+                        this.persist_setting("font", json!(owned), cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
 
         let log_level_label = match self.log_level.as_str() {
-            "off" => "Off",
-            "error" => "Error",
-            "warn" => "Warn",
-            "debug" => "Debug",
-            "trace" => "Trace",
-            _ => "Info",
+            "off" => SharedString::from("Off"),
+            "error" => tr("settings.log_level_error", "Error"),
+            "warn" => tr("settings.log_level_warn", "Warn"),
+            "debug" => tr("settings.log_level_debug", "Debug"),
+            "trace" => tr("settings.log_level_trace", "Trace"),
+            _ => tr("settings.log_level_info", "Info"),
         };
         let log_level_options: Vec<SonaDropdownOption> = [
-            ("off", "Off"),
-            ("error", "Error"),
-            ("warn", "Warn"),
-            ("info", "Info"),
-            ("debug", "Debug"),
-            ("trace", "Trace"),
+            ("off", SharedString::from("Off")),
+            ("error", tr("settings.log_level_error", "Error")),
+            ("warn", tr("settings.log_level_warn", "Warn")),
+            ("info", tr("settings.log_level_info", "Info")),
+            ("debug", tr("settings.log_level_debug", "Debug")),
+            ("trace", tr("settings.log_level_trace", "Trace")),
         ]
         .into_iter()
         .map(|(val, label)| {
@@ -365,7 +373,7 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Languages,
-                        "General Preferences",
+                        tr("settings.general_title", "General Preferences"),
                         None,
                         tokens,
                     ))
@@ -373,13 +381,13 @@ impl SettingsView {
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
                                 tr("settings.language", "Language"),
-                                Some(SharedString::from("Change the display language.")),
+                                Some(tr("settings.language_hint", "Change the display language.")),
                                 div()
                                     .relative()
                                     .child(
                                         SonaSelectTrigger::new(
                                             "settings-locale-select",
-                                            current_locale.native_name(),
+                                            current_locale_pref.label(),
                                         )
                                         .width(200.0)
                                         .open(locale_menu_open)
@@ -442,14 +450,14 @@ impl SettingsView {
                                     ),
                             )
                             .child(Self::setting_row_h(
-                                "Font",
+                                tr("settings.font", "Font"),
                                 None,
                                 div()
                                     .relative()
                                     .child(
                                         SonaSelectTrigger::new(
                                             "settings-font-select",
-                                            SharedString::from(selected_font),
+                                            selected_font_label,
                                         )
                                         .width(240.0)
                                         .open(font_menu_open)
@@ -475,9 +483,10 @@ impl SettingsView {
             .child(
                 Self::section_card(tokens)
                     .child(Self::setting_row_h(
-                        "Log Level",
-                        Some(SharedString::from(
-                            "Controls diagnostic verbosity written to the application log folder.",
+                        tr("settings.log_level", "Log Level"),
+                        Some(tr(
+                            "settings.log_level_hint",
+                            "Controls how much detail Sona writes to the console and application log files.",
                         )),
                         div()
                             .relative()
@@ -504,8 +513,8 @@ impl SettingsView {
                     .child(Self::setting_row_h(
                         tr("settings.auto_start", "Launch on startup"),
                         Some(tr(
-                            "settings.auto_start_desc",
-                            "Automatically start Sona when you sign in to your computer.",
+                            "settings.auto_start_hint",
+                            "Automatically launch the application when your computer starts.",
                         )),
                         SonaSwitch::new("settings-auto-start", self.auto_start)
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -527,8 +536,8 @@ impl SettingsView {
                     .child(Self::setting_row_h(
                         tr("settings.minimize_to_tray", "Minimize to tray on exit"),
                         Some(tr(
-                            "settings.minimize_to_tray_desc",
-                            "Keep Sona running in the system tray when closing the main window.",
+                            "settings.minimize_to_tray_hint",
+                            "When enabled, closing the window will minimize the application to the system tray instead of quitting.",
                         )),
                         SonaSwitch::new("settings-minimize-to-tray", self.minimize_to_tray)
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -545,12 +554,18 @@ impl SettingsView {
                         tokens,
                     ))
                     .child(Self::setting_row_h(
-                        tr("settings.silent_start", "Silent Start"),
-                        Some(SharedString::from(if silent_disabled {
-                            "Requires \"Launch on startup\" and \"Minimize to tray on exit\" to be enabled."
+                        tr("settings.silent_start", "Silent launch"),
+                        Some(if silent_disabled {
+                            tr(
+                                "settings.silent_start_disabled_hint",
+                                "Requires \"Launch on startup\" and \"Minimize to tray on exit\" to be enabled.",
+                            )
                         } else {
-                            "Start minimized to the system tray when launched at login."
-                        })),
+                            tr(
+                                "settings.silent_start_hint",
+                                "Start minimized to the system tray on startup without displaying the main window.",
+                            )
+                        }),
                         SonaSwitch::new(
                             "settings-silent-start",
                             !silent_disabled && self.silent_start,
@@ -566,7 +581,10 @@ impl SettingsView {
                         tokens,
                     ))
                     .child(Self::setting_row_h(
-                        "Automatically check for updates",
+                        tr(
+                            "settings.auto_check_updates",
+                            "Automatically check for updates",
+                        ),
                         None,
                         SonaSwitch::new("settings-auto-check-updates", self.auto_check_updates)
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -579,12 +597,21 @@ impl SettingsView {
                         tokens,
                     ))
                     .child(Self::setting_row_h(
-                        "Automatically download updates",
-                        Some(SharedString::from(if auto_dl_disabled {
-                            "Requires \"Automatically check for updates\" to be enabled."
+                        tr(
+                            "settings.auto_download_updates",
+                            "Automatically download updates",
+                        ),
+                        Some(if auto_dl_disabled {
+                            tr(
+                                "settings.auto_download_updates_disabled_hint",
+                                "Requires \"Automatically check for updates\" to be enabled.",
+                            )
                         } else {
-                            "Automatically download updates in the background so you can restart to update or install when you exit."
-                        })),
+                            tr(
+                                "settings.auto_download_updates_hint",
+                                "Automatically download updates in the background so you can restart to update or install when you exit.",
+                            )
+                        }),
                         SonaSwitch::new(
                             "settings-auto-download-updates",
                             !auto_dl_disabled && self.auto_download_updates,
@@ -607,21 +634,26 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Activity,
-                        "Model & Environment Diagnostics",
-                        Some(SharedString::from(
+                        tr(
+                            "settings.diagnostics.title",
+                            "Model & Environment Diagnostics",
+                        ),
+                        Some(tr(
+                            "settings.diagnostics.entry_description",
                             "Open a dedicated diagnostics page for the local transcription path, runtime readiness, and packaged environment checks.",
                         )),
                         tokens,
                     ))
                     .child(Self::section_card(tokens).child(Self::setting_row_h(
-                        "Diagnostics",
-                        Some(SharedString::from(
+                        tr("settings.diagnostics.entry_title", "Diagnostics"),
+                        Some(tr(
+                            "settings.diagnostics.entry_hint",
                             "Review the current local setup and jump straight to the clearest fix when something is off.",
                         )),
                         SonaButton::new("settings-open-diagnostics")
                             .secondary()
                             .md()
-                            .label("Open Diagnostics")
+                            .label(tr("settings.diagnostics.open_button", "Open Diagnostics"))
                             .on_click(move |_, window, cx| {
                                 open_diagnostics_dialog(app_state_diag.clone(), window, cx);
                             })
@@ -688,14 +720,14 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::Mic,
-                        "Live Recording",
+                        tr("shortcuts.section_live", "Live Recording"),
                         None,
                         tokens,
                     ))
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Start / Stop Recording",
+                                tr("shortcuts.record_start_stop", "Start / Stop Recording"),
                                 None,
                                 h_flex()
                                     .id("settings-shortcut-record-edit")
@@ -788,7 +820,7 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Pause / Resume Recording",
+                                tr("shortcuts.record_pause_resume", "Pause / Resume Recording"),
                                 None,
                                 kbd(SharedString::from("Space"), tokens).into_any_element(),
                                 false,
@@ -801,46 +833,65 @@ impl SettingsView {
                 v_flex()
                     .w_full()
                     .gap(px(16.0))
-                    .child(Self::section_header(IconName::Play, "Playback", None, tokens))
+                    .child(Self::section_header(
+                        IconName::Play,
+                        tr("shortcuts.section_playback", "Playback"),
+                        None,
+                        tokens,
+                    ))
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Play / Pause",
+                                tr("shortcuts.play_pause", "Play / Pause"),
                                 None,
                                 kbd_pair("Space".into(), "K".into(), tokens),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Seek Backward / Seek Forward",
+                                SharedString::from(format!(
+                                    "{} / {}",
+                                    tr("shortcuts.seek_backward", "Seek Backward 5s"),
+                                    tr("shortcuts.seek_forward", "Seek Forward 5s")
+                                )),
                                 None,
                                 kbd_pair("←".into(), "→".into(), tokens),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Volume Up / Volume Down",
+                                SharedString::from(format!(
+                                    "{} / {}",
+                                    tr("shortcuts.volume_up", "Volume Up"),
+                                    tr("shortcuts.volume_down", "Volume Down")
+                                )),
                                 None,
                                 kbd_pair("↑".into(), "↓".into(), tokens),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Toggle Mute",
+                                tr("shortcuts.toggle_mute", "Toggle Mute"),
                                 None,
                                 kbd("M".into(), tokens).into_any_element(),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Play / pause while editing",
+                                tr(
+                                    "shortcuts.play_pause_while_editing",
+                                    "Play / pause while editing",
+                                ),
                                 None,
                                 kbd("Alt + K".into(), tokens).into_any_element(),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Seek backward / forward 3s while editing",
+                                tr(
+                                    "shortcuts.seek_while_editing",
+                                    "Seek backward / forward 3s while editing",
+                                ),
                                 None,
                                 kbd_pair(
                                     seek_edit_keys.0.into(),
@@ -857,11 +908,19 @@ impl SettingsView {
                 v_flex()
                     .w_full()
                     .gap(px(16.0))
-                    .child(Self::section_header(IconName::Search, "Search", None, tokens))
+                    .child(Self::section_header(
+                        IconName::Search,
+                        tr("shortcuts.section_search", "Search"),
+                        None,
+                        tokens,
+                    ))
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Find in current context",
+                                tr(
+                                    "shortcuts.find_current_context",
+                                    "Find in current context",
+                                ),
                                 None,
                                 kbd(SharedString::from(format!("{mod_key} + F")), tokens)
                                     .into_any_element(),
@@ -869,28 +928,40 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Find and replace in transcript",
+                                tr(
+                                    "shortcuts.find_and_replace",
+                                    "Find and replace in transcript",
+                                ),
                                 None,
                                 kbd(SharedString::from(replace_key), tokens).into_any_element(),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Next / previous transcript match",
+                                tr(
+                                    "shortcuts.next_prev_transcript_match",
+                                    "Next / previous transcript match",
+                                ),
                                 None,
                                 kbd_pair("Enter".into(), "Shift + Enter".into(), tokens),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Navigate workspace search results",
+                                tr(
+                                    "shortcuts.navigate_workspace_results",
+                                    "Navigate workspace search results",
+                                ),
                                 None,
                                 kbd_pair("↑".into(), "↓".into(), tokens),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Clear or close current search",
+                                tr(
+                                    "shortcuts.clear_or_close_search",
+                                    "Clear or close current search",
+                                ),
                                 None,
                                 kbd("Esc".into(), tokens).into_any_element(),
                                 false,
@@ -905,14 +976,14 @@ impl SettingsView {
                     .gap(px(16.0))
                     .child(Self::section_header(
                         IconName::SquarePen,
-                        "Editor",
+                        tr("shortcuts.section_editor", "Editor"),
                         None,
                         tokens,
                     ))
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                "Bold",
+                                tr("shortcuts.editor_bold", "Bold"),
                                 None,
                                 kbd(SharedString::from(format!("{mod_key} + B")), tokens)
                                     .into_any_element(),
@@ -920,7 +991,7 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Italic",
+                                tr("shortcuts.editor_italic", "Italic"),
                                 None,
                                 kbd(SharedString::from(format!("{mod_key} + I")), tokens)
                                     .into_any_element(),
@@ -928,7 +999,7 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Underline",
+                                tr("shortcuts.editor_underline", "Underline"),
                                 None,
                                 kbd(SharedString::from(format!("{mod_key} + U")), tokens)
                                     .into_any_element(),
@@ -936,7 +1007,7 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Strikethrough",
+                                tr("shortcuts.editor_strikethrough", "Strikethrough"),
                                 None,
                                 kbd(SharedString::from(format!("{mod_key} + Shift + S")), tokens)
                                     .into_any_element(),
@@ -944,21 +1015,27 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Split segment",
+                                tr(
+                                    "shortcuts.editor_split_segment",
+                                    "Split segment at cursor",
+                                ),
                                 None,
                                 kbd("Enter".into(), tokens).into_any_element(),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Save and exit editing",
+                                tr("shortcuts.editor_save_exit", "Save and exit editing"),
                                 None,
                                 kbd("Shift + Enter".into(), tokens).into_any_element(),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Save and edit next / previous segment",
+                                tr(
+                                    "shortcuts.editor_save_navigate",
+                                    "Save and edit next / previous segment",
+                                ),
                                 None,
                                 kbd_pair(
                                     SharedString::from(format!("{mod_key} + Enter")),
@@ -969,14 +1046,20 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Merge with previous segment (at start)",
+                                tr(
+                                    "shortcuts.editor_merge_prev",
+                                    "Merge with previous segment (at start)",
+                                ),
                                 None,
                                 kbd("Backspace × 2".into(), tokens).into_any_element(),
                                 true,
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Undo / redo transcript changes",
+                                tr(
+                                    "shortcuts.editor_undo_redo",
+                                    "Undo / redo transcript changes",
+                                ),
                                 None,
                                 kbd_pair(
                                     SharedString::from(format!("{mod_key} + Z")),
@@ -991,7 +1074,10 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                "Cancel editing (confirms if modified)",
+                                tr(
+                                    "shortcuts.editor_cancel",
+                                    "Cancel editing (confirms if modified)",
+                                ),
                                 None,
                                 kbd("Esc".into(), tokens).into_any_element(),
                                 false,
@@ -1012,8 +1098,8 @@ impl SettingsView {
 
         let action_card = |id: &'static str,
                            icon: IconName,
-                           title: &'static str,
-                           subtitle: &'static str,
+                           title: SharedString,
+                           subtitle: SharedString,
                            trailing: IconName| {
             h_flex()
                 .id(id)
@@ -1137,7 +1223,10 @@ impl SettingsView {
                     .text_center()
                     .text_size(px(13.5))
                     .text_color(tokens.text_secondary)
-                    .child("Sona is a powerful, local transcript editor providing fast, accurate, and private speech-to-text capabilities."),
+                    .child(tr(
+                    "settings.about_desc",
+                    "Sona is a powerful, local transcript editor providing fast, accurate, and private speech-to-text capabilities.",
+                )),
             )
             .child(
                 v_flex()
@@ -1148,8 +1237,8 @@ impl SettingsView {
                         action_card(
                             "about-open-github",
                             IconName::Globe,
-                            "Source Code",
-                            "github.com/AirSodaz/sona",
+                            tr("settings.about_source_code", "Source Code"),
+                            SharedString::from("github.com/AirSodaz/sona"),
                             IconName::ExternalLink,
                         )
                         .on_click(|_, _, _| {
@@ -1160,8 +1249,11 @@ impl SettingsView {
                         action_card(
                             "about-open-logs",
                             IconName::FolderOpen,
-                            "Open Log Folder",
-                            "Open the directory where application logs are stored.",
+                            tr("settings.about_open_logs", "Open Log Folder"),
+                            tr(
+                                "settings.about_open_logs_desc",
+                                "Open the directory where application logs are stored.",
+                            ),
                             IconName::ExternalLink,
                         )
                         .on_click(|_, _, cx| {
@@ -1174,8 +1266,11 @@ impl SettingsView {
                         action_card(
                             "about-third-party-notices",
                             IconName::Heart,
-                            "Third-Party Notices",
-                            "View licenses and notices for software included with Sona.",
+                            tr("settings.about_built_with", "Third-Party Notices"),
+                            tr(
+                                "settings.about_built_with_desc",
+                                "View licenses and notices for software included with Sona.",
+                            ),
                             IconName::ChevronRight,
                         )
                         .on_click(|_, window, cx| {
@@ -1220,20 +1315,26 @@ impl SettingsView {
                                             .text_size(px(14.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(tokens.text_primary)
-                                            .child("Software Updates"),
+                                            .child(tr(
+                                                "settings.update_card_title",
+                                                "Software Updates",
+                                            )),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(12.5))
                                             .text_color(tokens.text_muted)
-                                            .child("Not checked yet"),
+                                            .child(tr(
+                                                "settings.update_last_checked_never",
+                                                "Not checked yet",
+                                            )),
                                     ),
                             )
                             .child(
                                 SonaButton::new("about-check-updates-btn")
                                     .secondary()
                                     .sm()
-                                    .label("Check for Updates")
+                                    .label(tr("settings.about_check_updates", "Check for Updates"))
                                     .on_click(|_, window, cx| {
                                         window.dispatch_action(Box::new(CheckForUpdates), cx);
                                     }),
@@ -1255,7 +1356,7 @@ impl SettingsView {
                             .on_click(|_, window, cx| {
                                 open_about_document_modal(AboutDocumentKind::License, window, cx);
                             })
-                            .child("GPL-3.0 License"),
+                            .child(tr("settings.about_license", "MIT License")),
                     )
                     .child(div().text_xs().text_color(tokens.text_tertiary).child("·"))
                     .child(
@@ -1273,7 +1374,7 @@ impl SettingsView {
                                     cx,
                                 );
                             })
-                            .child("Release Notes"),
+                            .child(tr("settings.update_release_notes_btn", "Release notes")),
                     )
                     .child(div().text_xs().text_color(tokens.text_tertiary).child("·"))
                     .child(
@@ -1286,7 +1387,7 @@ impl SettingsView {
                             .on_click(move |_, window, cx| {
                                 open_diagnostics_dialog(app_state_diag.clone(), window, cx);
                             })
-                            .child("Diagnostics"),
+                            .child(tr("settings.diagnostics.entry_title", "Diagnostics")),
                     ),
             )
     }
