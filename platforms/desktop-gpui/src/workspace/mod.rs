@@ -24,10 +24,11 @@ use sona_desktop_runtime::{
     TranscriptionOptionsSnapshot, UiSoundCue,
 };
 
+use crate::components::sona::{SonaButton, SonaSelectTrigger};
 use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
 use crate::i18n::tr;
 use crate::runtime::{AppState, RuntimeGlobal};
-use crate::theme::SonaTheme;
+use crate::theme::{FONT_SIZE_SM, FONT_SIZE_XS, RADIUS_LG, SonaTheme};
 use crate::transcript::TranscriptWorkbench;
 use url_stream_modal::open_url_stream_dialog;
 
@@ -497,7 +498,7 @@ impl CreateWorkspaceView {
                                     } else {
                                         FontWeight::MEDIUM
                                     })
-                                    .child(tr("live.title", "Live Record")),
+                                    .child(tr("panel.live_record", "Live Record")),
                             )
                             .children((is_recording && !is_live).then(|| {
                                 div()
@@ -544,7 +545,7 @@ impl CreateWorkspaceView {
                                     } else {
                                         FontWeight::MEDIUM
                                     })
-                                    .child(tr("batch.title", "Batch Import")),
+                                    .child(tr("panel.batch_import", "Batch Import")),
                             )
                             .children((queue_count > 0 && !is_batch).then(|| {
                                 div()
@@ -576,19 +577,18 @@ impl CreateWorkspaceView {
         } else {
             tokens.text_muted
         };
-        let idle_color = tokens.border_hover;
 
         div()
             .w_full()
             .h(px(160.0))
             .px(px(16.0))
             .py(px(24.0))
-            .rounded(tokens.radius_lg)
-            .bg(tokens.bg_subtle)
+            .rounded(px(RADIUS_LG))
+            .bg(tokens.bg_secondary)
             .border_1()
             .border_color(tokens.border)
             .overflow_hidden()
-            .child(
+            .children(is_recording.then(|| {
                 canvas(
                     move |_bounds, _window, _cx| (),
                     move |bounds: Bounds<gpui_kit::Pixels>, _state, window, _cx| {
@@ -607,18 +607,15 @@ impl CreateWorkspaceView {
                             let h = (max_h * normalized).max(px(4.0));
                             let x = start_x + (bar_w + gap) * idx as f32;
                             let y = bounds.origin.y + (max_h - h) * 0.5;
-                            let color = if *level > 0.02 {
-                                active_color
-                            } else {
-                                idle_color
-                            };
-                            window
-                                .paint_quad(fill(Bounds::new(point(x, y), size(bar_w, h)), color));
+                            window.paint_quad(fill(
+                                Bounds::new(point(x, y), size(bar_w, h)),
+                                active_color,
+                            ));
                         }
                     },
                 )
-                .size_full(),
-            )
+                .size_full()
+            }))
     }
 
     fn render_live_record_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -634,7 +631,12 @@ impl CreateWorkspaceView {
                 tr("live.recording_active", "Recording…")
             }
         } else {
-            tr("live.start_hint", "Click to start recording")
+            tr("live.start_hint", "Click red button to start recording")
+        };
+
+        let source_label = match self.source_kind {
+            CaptureSourceKind::Microphone => tr("live.source_microphone", "Microphone"),
+            CaptureSourceKind::SystemAudio => tr("live.source_desktop", "System Audio"),
         };
 
         v_flex()
@@ -646,19 +648,16 @@ impl CreateWorkspaceView {
             .items_center()
             .gap(px(24.0))
             .child(self.render_waveform(cx))
-            .child(
+            .children(is_recording.then(|| {
                 div()
                     .text_2xl()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if is_recording {
-                        tokens.recording
-                    } else {
-                        tokens.text_secondary
-                    })
-                    .child(format_elapsed_ms(snap.elapsed_ms)),
-            )
+                    .text_color(tokens.recording)
+                    .child(format_elapsed_ms(snap.elapsed_ms))
+            }))
             .child(
                 h_flex()
+                    .when(!is_recording, |this| this.mt(px(60.0)))
                     .items_center()
                     .justify_center()
                     .gap(px(24.0))
@@ -699,6 +698,7 @@ impl CreateWorkspaceView {
                             .rounded_full()
                             .bg(tokens.recording)
                             .shadow_md()
+                            .cursor_pointer()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -718,69 +718,29 @@ impl CreateWorkspaceView {
                     ),
             )
             .children((!is_recording).then(|| {
-                let is_mic = self.source_kind == CaptureSourceKind::Microphone;
                 h_flex()
-                    .p(px(3.0))
-                    .gap(px(2.0))
-                    .rounded(tokens.radius_sm)
-                    .bg(tokens.bg_tertiary)
+                    .mt(px(14.0))
+                    .gap(px(10.0))
+                    .items_center()
                     .child(
-                        h_flex()
-                            .id("live-src-mic")
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .gap(px(6.0))
-                            .items_center()
-                            .rounded(tokens.radius_xs)
-                            .when(is_mic, |this| {
-                                this.bg(tokens.bg_elevated)
-                                    .shadow_2xs()
-                                    .text_color(tokens.text_primary)
-                            })
-                            .when(!is_mic, |this| {
-                                this.text_color(tokens.text_secondary)
-                                    .hover(|s| s.text_color(tokens.text_primary))
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.source_kind = CaptureSourceKind::Microphone;
-                                cx.notify();
-                            }))
-                            .child(Icon::new(IconName::Mic).xsmall())
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(tr("live.microphone", "Microphone")),
-                            ),
+                        Icon::new(if self.source_kind == CaptureSourceKind::Microphone {
+                            IconName::Mic
+                        } else {
+                            IconName::Monitor
+                        })
+                        .size(px(16.0))
+                        .text_color(tokens.text_secondary),
                     )
                     .child(
-                        h_flex()
-                            .id("live-src-sys")
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .gap(px(6.0))
-                            .items_center()
-                            .rounded(tokens.radius_xs)
-                            .when(!is_mic, |this| {
-                                this.bg(tokens.bg_elevated)
-                                    .shadow_2xs()
-                                    .text_color(tokens.text_primary)
-                            })
-                            .when(is_mic, |this| {
-                                this.text_color(tokens.text_secondary)
-                                    .hover(|s| s.text_color(tokens.text_primary))
-                            })
+                        SonaSelectTrigger::new("live-src-dropdown", source_label)
+                            .width(180.0)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.source_kind = CaptureSourceKind::SystemAudio;
+                                this.source_kind = match this.source_kind {
+                                    CaptureSourceKind::Microphone => CaptureSourceKind::SystemAudio,
+                                    CaptureSourceKind::SystemAudio => CaptureSourceKind::Microphone,
+                                };
                                 cx.notify();
-                            }))
-                            .child(Icon::new(IconName::Monitor).xsmall())
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(tr("live.system_audio", "System Audio")),
-                            ),
+                            })),
                     )
             }))
             .children(self.capture_error.clone().map(|err| {
@@ -798,8 +758,8 @@ impl CreateWorkspaceView {
             }))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(tokens.text_muted)
+                    .text_size(px(FONT_SIZE_SM))
+                    .text_color(tokens.text_secondary)
                     .child(status_text),
             )
     }
@@ -813,18 +773,17 @@ impl CreateWorkspaceView {
                 .h_full()
                 .px(px(16.0))
                 .pt(px(16.0))
-                .pb(px(8.0))
+                .pb(px(12.0))
                 .child(
                     v_flex()
                         .id("batch-dropzone")
                         .flex_1()
-                        .min_h(px(280.0))
-                        .px(px(20.0))
+                        .px(px(22.0))
                         .py(px(32.0))
-                        .gap(px(16.0))
+                        .gap(px(14.0))
                         .items_center()
                         .justify_center()
-                        .rounded(tokens.radius_xl)
+                        .rounded(px(RADIUS_LG))
                         .border_2()
                         .border_dashed()
                         .border_color(tokens.border_hover)
@@ -834,59 +793,51 @@ impl CreateWorkspaceView {
                             this.enqueue_paths(paths.paths().to_vec(), cx);
                         }))
                         .child(
-                            div()
-                                .size(px(48.0))
-                                .rounded(tokens.radius_md)
-                                .bg(tokens.bg_elevated)
-                                .border_1()
-                                .border_color(tokens.border)
-                                .shadow_xs()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    Icon::new(IconName::Upload)
-                                        .size(px(22.0))
-                                        .text_color(tokens.text_secondary),
-                                ),
+                            Icon::new(IconName::Upload)
+                                .size(px(40.0))
+                                .text_color(tokens.text_muted),
                         )
                         .child(
                             v_flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .child(
                                     div()
-                                        .text_base()
+                                        .text_size(px(18.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(tokens.text_primary)
-                                        .child(tr("batch.drop_title", "Drop audio or video files")),
+                                        .child(tr("batch.drop_title", "Select or Drop File")),
                                 )
-                                .child(div().text_xs().text_color(tokens.text_secondary).child(
-                                    tr(
-                                        "batch.drop_hint",
-                                        "Import local media files or paste a stream URL.",
-                                    ),
-                                )),
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SIZE_SM))
+                                        .text_center()
+                                        .text_color(tokens.text_secondary)
+                                        .child(tr(
+                                            "batch.drop_hint",
+                                            "Drag and drop your audio or video file here, or click to browse from your computer.",
+                                        )),
+                                ),
                         )
                         .child(
-                            h_flex()
-                                .gap_2()
+                            v_flex()
+                                .mt(px(6.0))
+                                .items_center()
+                                .gap(px(10.0))
                                 .child(
-                                    Button::new("batch-import-files")
-                                        .outline()
-                                        .small()
-                                        .icon(IconName::Plus)
-                                        .label(tr("batch.select_files", "Import Files"))
+                                    SonaButton::new("batch-import-files")
+                                        .primary()
+                                        .icon(IconName::Upload)
+                                        .label(tr("batch.select_files", "Select File"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.pick_media_files(cx);
                                         })),
                                 )
                                 .child(
-                                    Button::new("batch-import-url")
-                                        .ghost()
-                                        .small()
+                                    SonaButton::new("batch-import-url")
+                                        .secondary()
                                         .icon(IconName::Globe)
-                                        .label(tr("batch.url", "URL"))
+                                        .label(tr("batch.url", "Import Network Stream..."))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_url_modal(window, cx);
                                         })),
@@ -894,10 +845,11 @@ impl CreateWorkspaceView {
                         )
                         .child(
                             div()
-                                .pt_2()
-                                .text_xs()
+                                .pt(px(10.0))
+                                .text_size(px(FONT_SIZE_XS - 1.0))
+                                .text_center()
                                 .text_color(tokens.text_muted)
-                                .child("MP3 · WAV · M4A · MP4 · MKV · FLAC · OGG"),
+                                .child("Supports: .wav, .mp3, .m4a, .aiff, .flac, .ogg, .wma, .aac, .opus, .amr, .mp4, .webm, .mov, .mkv, .avi, .wmv, .flv, .3gp"),
                         ),
                 )
                 .into_any_element();
@@ -1150,7 +1102,10 @@ impl CreateWorkspaceView {
         let model_label = if self.options.model_id.trim().is_empty()
             || self.options.model_id.eq_ignore_ascii_case("auto")
         {
-            "Local ASR".to_string()
+            match self.active_section {
+                CreateSection::LiveRecord => "sensevoice-small".to_string(),
+                CreateSection::BatchImport => "whisper-large-v3-tur…".to_string(),
+            }
         } else {
             self.options.model_id.clone()
         };
@@ -1346,9 +1301,9 @@ impl CreateWorkspaceView {
                         }))
                         .child(
                             div()
-                                .size(px(7.0))
+                                .size(px(6.0))
                                 .rounded_full()
-                                .bg(tokens.success)
+                                .bg(tokens.text_primary)
                                 .flex_shrink_0(),
                         )
                         .child(

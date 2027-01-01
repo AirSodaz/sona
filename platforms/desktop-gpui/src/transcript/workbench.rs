@@ -305,6 +305,7 @@ impl TranscriptWorkbench {
         }
     }
 
+    #[allow(dead_code)]
     fn seek_to_seconds(&self, seconds: f64, cx: &App) {
         if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
             let ms = (seconds.max(0.0) * 1000.0).round() as u64;
@@ -399,44 +400,31 @@ impl TranscriptWorkbench {
             .flex_shrink_0()
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w_0()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .child(
-                        Icon::new(IconName::FileText)
-                            .small()
-                            .text_color(tokens.text_secondary),
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Icon::new(IconName::Mic)
+                                    .size(px(15.0))
+                                    .text_color(tokens.text_secondary),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tokens.text_primary)
+                                    .child(self.title.clone()),
+                            ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_primary)
-                            .child(self.title.clone()),
-                    )
-                    .children(self.is_dirty.then(|| {
-                        div()
-                            .text_xs()
-                            .text_color(tokens.text_muted)
-                            .child(tr("editor.unsaved", "Unsaved"))
-                    })),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(4.0))
                     .child(
                         Button::new("workbench-search-toggle")
                             .ghost()
-                            .small()
+                            .xsmall()
                             .selected(self.show_search)
-                            .icon(IconName::Search)
+                            .icon(IconName::SquarePen)
                             .tooltip(tr("common.search", "Search"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_search = !this.show_search;
@@ -446,10 +434,10 @@ impl TranscriptWorkbench {
                     .child(
                         Button::new("workbench-summary-toggle")
                             .ghost()
-                            .small()
+                            .xsmall()
                             .selected(self.show_summary)
-                            .icon(IconName::Sparkles)
-                            .label(tr("summary.title", "Summary"))
+                            .icon(IconName::Menu)
+                            .tooltip(tr("summary.title", "Summary"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_summary = !this.show_summary;
                                 if this.show_summary {
@@ -461,9 +449,9 @@ impl TranscriptWorkbench {
                     .child(
                         Button::new("workbench-versions-toggle")
                             .ghost()
-                            .small()
+                            .xsmall()
                             .selected(self.show_versions)
-                            .icon(IconName::Clock)
+                            .icon(IconName::Users)
                             .tooltip(tr("versions.title", "Version History"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_versions = !this.show_versions;
@@ -472,13 +460,32 @@ impl TranscriptWorkbench {
                                 }
                                 cx.notify();
                             })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("workbench-polish")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Sparkles)
+                            .tooltip("Polish"),
+                    )
+                    .child(
+                        Button::new("workbench-translate")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Languages)
+                            .tooltip("Translate"),
                     )
                     .child(
                         Button::new("workbench-export")
                             .ghost()
-                            .small()
+                            .xsmall()
                             .icon(IconName::Download)
-                            .label(tr("common.export", "Export…"))
+                            .tooltip(tr("common.export", "Export…"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 open_export_dialog(
                                     this.title.to_string(),
@@ -488,22 +495,27 @@ impl TranscriptWorkbench {
                                 );
                             })),
                     )
-                    .children(self.is_dirty.then(|| {
-                        Button::new("workbench-save")
-                            .primary()
-                            .small()
-                            .label(tr("common.save", "Save"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.persist_if_backed(cx);
-                                cx.notify();
-                            }))
-                    })),
+                    .child(
+                        Button::new("workbench-clear")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip("Clear"),
+                    ),
             )
     }
 
     fn render_segments(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         if self.segments.is_empty() {
+            let empty_copy = tr(
+                "editor.empty_state",
+                "No transcript segments yet.\nStart recording or import a file.",
+            );
+            let lines: Vec<SharedString> = empty_copy
+                .split('\n')
+                .map(|s| SharedString::from(s.to_string()))
+                .collect();
             return v_flex()
                 .flex_1()
                 .size_full()
@@ -512,43 +524,21 @@ impl TranscriptWorkbench {
                 .gap(px(14.0))
                 .p(px(32.0))
                 .child(
-                    div()
-                        .size(px(56.0))
-                        .rounded(tokens.radius_lg)
-                        .bg(tokens.bg_secondary)
-                        .border_1()
-                        .border_color(tokens.border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            Icon::new(IconName::Mic)
-                                .large()
-                                .text_color(tokens.text_muted),
-                        ),
+                    Icon::new(IconName::CirclePlus)
+                        .size(px(36.0))
+                        .text_color(tokens.text_disabled),
                 )
                 .child(
                     v_flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .max_w(px(360.0))
-                        .child(
+                        .gap(px(2.0))
+                        .children(lines.into_iter().map(|line| {
                             div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tokens.text_primary)
-                                .child(tr("transcript.empty_title", "Ready to transcribe")),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
+                                .text_size(px(13.5))
                                 .text_center()
                                 .text_color(tokens.text_secondary)
-                                .child(tr(
-                                    "transcript.empty_hint",
-                                    "Start a live recording, drop media files, or open a transcript from Projects.",
-                                )),
-                        ),
+                                .child(line)
+                        })),
                 )
                 .into_any_element();
         }
@@ -556,10 +546,7 @@ impl TranscriptWorkbench {
         let rows = self.segments.iter().map(|seg| {
             let seg_id = seg.id.clone();
             let seg_id_click = seg.id.clone();
-            let start_sec = seg.start;
-            let timestamp = format_timestamp(seg.start);
             let is_editing = self.editing_segment_id.as_deref() == Some(seg_id.as_str());
-            let speaker = seg.speaker.as_ref().map(|sp| sp.label.clone());
 
             let content = if is_editing && let Some(editor) = self.active_editor.as_ref() {
                 editor.clone().into_any_element()
@@ -567,11 +554,9 @@ impl TranscriptWorkbench {
                 div()
                     .id(SharedString::from(format!("seg-body-{seg_id}")))
                     .w_full()
-                    .px(px(6.0))
-                    .py(px(2.0))
                     .rounded(tokens.radius_xs)
-                    .text_base()
-                    .line_height(px(29.0))
+                    .text_size(px(16.0))
+                    .line_height(px(28.0))
                     .text_color(tokens.text_primary)
                     .hover(|s| s.bg(tokens.bg_subtle))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -587,9 +572,8 @@ impl TranscriptWorkbench {
                 .filter(|t| !t.trim().is_empty())
                 .map(|t| {
                     div()
-                        .px(px(6.0))
-                        .pt(px(2.0))
-                        .text_sm()
+                        .pt(px(4.0))
+                        .text_size(px(13.5))
                         .line_height(px(22.0))
                         .text_color(tokens.text_secondary)
                         .child(SharedString::from(t.clone()))
@@ -598,53 +582,13 @@ impl TranscriptWorkbench {
             v_flex()
                 .id(SharedString::from(format!("seg-row-{seg_id}")))
                 .w_full()
-                .max_w(px(860.0))
+                .max_w(px(620.0))
                 .mx_auto()
-                .px(px(16.0))
-                .py(px(6.0))
+                .py(px(5.0))
                 .rounded(tokens.radius_md)
                 .when(is_editing, |this| this.bg(tokens.bg_subtle))
-                .children(speaker.map(|sp| {
-                    h_flex().pl(px(76.0)).pb(px(6.0)).child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(2.0))
-                            .rounded_full()
-                            .bg(tokens.bg_secondary)
-                            .border_1()
-                            .border_color(tokens.border_subtle)
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_secondary)
-                            .child(SharedString::from(sp)),
-                    )
-                }))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap(px(16.0))
-                        .child(
-                            div().w(px(60.0)).flex_shrink_0().pt(px(4.0)).child(
-                                h_flex().justify_end().child(
-                                    Button::new(SharedString::from(format!("seg-ts-{seg_id}")))
-                                        .ghost()
-                                        .xsmall()
-                                        .label(SharedString::from(timestamp))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.seek_to_seconds(start_sec, cx);
-                                        })),
-                                ),
-                            ),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(content)
-                                .children(translation),
-                        ),
-                )
+                .child(content)
+                .children(translation)
         });
 
         let word_count = self.total_word_count();
@@ -659,27 +603,28 @@ impl TranscriptWorkbench {
                     .id("transcript-segments-scroll")
                     .size_full()
                     .overflow_y_scroll()
-                    .px(px(16.0))
-                    .pt(px(20.0))
+                    .pl(px(44.0))
+                    .pr(px(24.0))
+                    .pt(px(86.0))
                     .pb(px(72.0))
-                    .gap(px(4.0))
+                    .gap(px(10.0))
                     .children(rows),
             )
             .child(
                 div()
                     .absolute()
                     .bottom(px(16.0))
-                    .right(px(24.0))
-                    .h(px(28.0))
+                    .right(px(20.0))
+                    .h(px(26.0))
                     .px(px(10.0))
                     .rounded_full()
                     .bg(tokens.bg_elevated)
                     .border_1()
                     .border_color(tokens.border)
-                    .shadow_sm()
+                    .shadow(tokens.shadow_xs())
                     .flex()
                     .items_center()
-                    .text_xs()
+                    .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(tokens.text_secondary)
                     .child(format!("{word_count} words")),
@@ -851,6 +796,7 @@ fn count_words_mixed(text: &str) -> usize {
     words
 }
 
+#[allow(dead_code)]
 fn format_timestamp(seconds: f64) -> String {
     let total = seconds.max(0.0).floor() as u64;
     let mins = total / 60;

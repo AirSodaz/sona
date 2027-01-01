@@ -1,12 +1,9 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px, rgba, white,
 };
 
-use crate::i18n::tr;
 use crate::theme::SonaTheme;
 
 /// Shared reactive state driving the floating always-on-top `CaptionWindow`.
@@ -27,14 +24,15 @@ impl Default for CaptionState {
             translation_text: None,
             bilingual: true,
             font_size_px: 20.0,
-            bg_opacity: 0.84,
+            bg_opacity: 0.72,
             locked: false,
             is_open: false,
         }
     }
 }
 
-/// Borderless, transparent, always-on-top bilingual live caption overlay.
+/// Borderless, transparent, always-on-top bilingual live caption overlay
+/// aligned 1:1 with Tauri's `CaptionWindow`.
 pub struct CaptionWindowView {
     state: Entity<CaptionState>,
     _subscription: Subscription,
@@ -52,7 +50,7 @@ impl CaptionWindowView {
 
 impl Render for CaptionWindowView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = SonaTheme::global(cx).tokens;
+        let _tokens = SonaTheme::global(cx).tokens;
         let state = self.state.read(cx);
         let primary = state.primary_text.clone();
         let translation = state
@@ -60,97 +58,36 @@ impl Render for CaptionWindowView {
             .then(|| state.translation_text.clone())
             .flatten();
         let font_size = px(state.font_size_px.clamp(14.0, 36.0));
-        let locked = state.locked;
-        let mut bg = tokens.bg_elevated;
-        bg.a = state.bg_opacity.clamp(0.35, 0.98);
+        let bg = rgba(0x5555_55cc);
 
-        let copy_text = match &translation {
-            Some(t) if !t.is_empty() => format!("{primary}\n{t}"),
-            _ => primary.to_string(),
-        };
-
-        v_flex()
-            .size_full()
-            .justify_between()
-            .px_5()
-            .py_3()
-            .rounded(tokens.radius_md)
-            .bg(bg)
-            .border_1()
-            .border_color(if locked {
-                tokens.border_subtle
-            } else {
-                tokens.brand
-            })
-            .child(
-                h_flex()
-                    .justify_between()
-                    .children((!locked).then(|| {
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_tertiary)
-                            .child(tr("tools.subtitles.title", "Live Subtitles"))
-                    }))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new("caption-copy")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Copy)
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy_text.clone(),
-                                        ));
-                                    }),
-                            )
-                            .child(
-                                Button::new("caption-lock")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(if locked { "Unlock" } else { "Lock" })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.update(cx, |s, cx| {
-                                            s.locked = !s.locked;
-                                            cx.notify();
-                                        });
-                                    })),
-                            )
-                            .child(
-                                Button::new("caption-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.state.update(cx, |s, cx| {
-                                            s.is_open = false;
-                                            cx.notify();
-                                        });
-                                        window.remove_window();
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .justify_center()
-                    .gap_1()
-                    .child(
+        div().size_full().bg(white()).child(
+            div()
+                .w_full()
+                .min_h(px(46.0))
+                .px(px(20.0))
+                .py(px(10.0))
+                .rounded(px(16.0))
+                .bg(bg)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0))
+                .when(!primary.is_empty(), |this| {
+                    this.child(
                         div()
                             .text_size(font_size)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_primary)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(white())
                             .child(primary),
                     )
-                    .children(translation.map(|tr_line| {
-                        div()
-                            .text_size(px((state.font_size_px * 0.8).clamp(12.0, 28.0)))
-                            .text_color(tokens.text_secondary)
-                            .child(tr_line)
-                    })),
-            )
+                })
+                .children(translation.filter(|t| !t.is_empty()).map(|tr_line| {
+                    div()
+                        .text_size(px((state.font_size_px * 0.78).clamp(12.0, 28.0)))
+                        .text_color(rgba(0xffff_ffcc))
+                        .child(tr_line)
+                })),
+        )
     }
 }

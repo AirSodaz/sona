@@ -7,13 +7,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px, rgba, svg, transparent_black, white,
+    Styled as _, Subscription, Window, div, px, svg, transparent_black,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sona_core::automation::repository::AutomationRuleRecord;
 
-use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
+use crate::components::sona::{SonaButton, SonaSwitch};
+use crate::components::MainWorkspaceStage;
 use crate::i18n::tr;
 use crate::overlays::{
     OverlayManagerGlobal, close_caption_window, close_voice_typing_overlay, ensure_overlay_globals,
@@ -284,123 +285,145 @@ impl ToolsView {
         let tokens = SonaTheme::global(cx).tokens;
         let cap_state = cx.global::<OverlayManagerGlobal>().caption_state.clone();
         let snap = cap_state.read(cx);
-        let is_open = snap.is_open;
-        let bilingual = snap.bilingual;
         let locked = snap.locked;
-        let font_size = snap.font_size_px;
-        let preview_primary = if snap.primary_text.is_empty() {
-            SharedString::from("Sona live subtitles will appear here in real time.")
-        } else {
-            snap.primary_text.clone()
+        let is_open = snap.is_open;
+        let _ = (snap.font_size_px, snap.bilingual);
+
+        let row = |title: &'static str, desc: &'static str, control: gpui_kit::AnyElement| {
+            h_flex()
+                .w_full()
+                .py(px(22.0))
+                .px(px(20.0))
+                .justify_between()
+                .items_center()
+                .gap(px(16.0))
+                .border_b_1()
+                .border_color(tokens.border_subtle)
+                .child(
+                    v_flex()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tokens.text_primary)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(tokens.text_secondary)
+                                .child(desc),
+                        ),
+                )
+                .child(control)
         };
-        let preview_secondary = snap
-            .translation_text
-            .clone()
-            .unwrap_or_else(|| SharedString::from("Sona 实时双语字幕预览效果。"));
 
         v_flex()
-            .gap(px(20.0))
+            .gap(px(16.0))
             .child(
-                v_flex()
-                    .w_full()
-                    .min_h(px(140.0))
-                    .p(px(28.0))
+                h_flex()
                     .items_center()
-                    .justify_center()
-                    .rounded(tokens.radius_md)
-                    .bg(tokens.bg_secondary)
-                    .border_1()
-                    .border_dashed()
-                    .border_color(tokens.border_hover)
+                    .gap(px(8.0))
                     .child(
-                        v_flex()
-                            .px(px(24.0))
-                            .py(px(16.0))
-                            .gap(px(6.0))
-                            .items_center()
-                            .rounded(px(18.0))
-                            .bg(rgba(0x141414d9))
-                            .border_1()
-                            .border_color(rgba(0xffffff24))
-                            .shadow_lg()
-                            .child(
-                                div()
-                                    .text_size(px(font_size))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(white())
-                                    .child(preview_primary),
-                            )
-                            .children(bilingual.then(|| {
-                                div()
-                                    .text_size(px((font_size * 0.82).max(12.0)))
-                                    .text_color(rgba(0xffffffc4))
-                                    .child(preview_secondary)
-                            })),
+                        Icon::new(IconName::SlidersHorizontal)
+                            .size(px(14.0))
+                            .text_color(tokens.text_secondary),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text_primary)
+                            .child("Window Behavior"),
                     ),
             )
             .child(
-                h_flex()
-                    .justify_between()
-                    .p(px(16.0))
+                v_flex()
+                    .w_full()
                     .rounded(tokens.radius_md)
                     .bg(tokens.bg_elevated)
                     .border_1()
                     .border_color(tokens.border)
-                    .shadow_2xs()
-                    .child(
-                        v_flex()
-                            .gap_1()
+                    .overflow_hidden()
+                    .child(row(
+                        "Start on Launch",
+                        "Automatically start Live Caption when the program opens",
+                        SonaSwitch::new("sub-start-launch", false).into_any_element(),
+                    ))
+                    .child(row(
+                        "Always on Top",
+                        "Keep window above others",
+                        SonaSwitch::new("sub-always-top", true).into_any_element(),
+                    ))
+                    .child(row(
+                        "Lock Window",
+                        "Make window click-through",
+                        SonaSwitch::new("sub-lock-window", locked)
+                            .on_toggle(move |checked, _, cx| {
+                                let st =
+                                    cx.global::<OverlayManagerGlobal>().caption_state.clone();
+                                st.update(cx, |s, cx| {
+                                    s.locked = checked;
+                                    cx.notify();
+                                });
+                            })
+                            .into_any_element(),
+                    ))
+                    .child(row(
+                        "Lock Shortcut",
+                        "Global hotkey to toggle mouse click-through for the caption window",
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .h(px(30.0))
+                                    .px(px(14.0))
+                                    .rounded(tokens.radius_xs)
+                                    .bg(tokens.bg_elevated)
+                                    .border_1()
+                                    .border_color(tokens.border)
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(tokens.text_primary)
-                                    .child(tr(
-                                        "subtitles.window_control",
-                                        "Floating Caption Window",
-                                    )),
+                                    .child("Alt+C"),
                             )
-                            .child(div().text_xs().text_color(tokens.text_secondary).child(
-                                if is_open {
-                                    "Caption overlay is active on screen."
-                                } else {
-                                    "Launch an always-on-top transparent caption overlay."
-                                },
-                            )),
-                    )
+                            .into_any_element(),
+                    ))
                     .child(
                         h_flex()
-                            .gap_2()
+                            .w_full()
+                            .py(px(16.0))
+                            .px(px(20.0))
+                            .justify_between()
+                            .items_center()
                             .child(
-                                Button::new("sub-test-line")
-                                    .outline()
-                                    .small()
-                                    .label(tr("subtitles.test", "Test Line"))
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        let st = cx
-                                            .global::<OverlayManagerGlobal>()
-                                            .caption_state
-                                            .clone();
-                                        st.update(cx, |s, cx| {
-                                            s.primary_text = SharedString::from(
-                                                "Sona GPUI live captions running natively.",
-                                            );
-                                            s.translation_text = Some(SharedString::from(
-                                                "Sona GPUI 原生实时双语字幕已就绪。",
-                                            ));
-                                            cx.notify();
-                                        });
-                                    })),
+                                v_flex()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tokens.text_primary)
+                                            .child("Reset Window Position"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(tokens.text_secondary)
+                                            .child(
+                                                "Reset the caption floating window to the default bottom-center position",
+                                            ),
+                                    ),
                             )
                             .child(
-                                Button::new("sub-toggle-window")
-                                    .primary()
-                                    .small()
-                                    .label(if is_open {
-                                        tr("subtitles.close_window", "Close Overlay")
-                                    } else {
-                                        tr("subtitles.open_window", "Open Overlay")
-                                    })
+                                SonaButton::new("sub-reset-pos")
+                                    .secondary()
+                                    .sm()
+                                    .label("Reset Window Position")
                                     .on_click(move |_, _, cx| {
                                         if is_open {
                                             close_caption_window(cx);
@@ -408,103 +431,6 @@ impl ToolsView {
                                             open_caption_window(cx);
                                         }
                                     }),
-                            ),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .p(px(16.0))
-                    .gap(px(14.0))
-                    .rounded(tokens.radius_md)
-                    .bg(tokens.bg_elevated)
-                    .border_1()
-                    .border_color(tokens.border)
-                    .shadow_2xs()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .child(tr("subtitles.bilingual", "Bilingual Mode")),
-                            )
-                            .child(Switch::new("sub-bilingual").checked(bilingual).on_click(
-                                |checked: &bool, _, cx| {
-                                    let st =
-                                        cx.global::<OverlayManagerGlobal>().caption_state.clone();
-                                    let v = *checked;
-                                    st.update(cx, |s, cx| {
-                                        s.bilingual = v;
-                                        cx.notify();
-                                    });
-                                },
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .child(tr("subtitles.lock", "Lock Window (Click-through)")),
-                            )
-                            .child(Switch::new("sub-lock").checked(locked).on_click(
-                                |checked: &bool, _, cx| {
-                                    let st =
-                                        cx.global::<OverlayManagerGlobal>().caption_state.clone();
-                                    let v = *checked;
-                                    st.update(cx, |s, cx| {
-                                        s.locked = v;
-                                        cx.notify();
-                                    });
-                                },
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .child(format!("Font Size: {:.0} px", font_size)),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .child(
-                                        Button::new("sub-font-dec")
-                                            .outline()
-                                            .xsmall()
-                                            .label("A-")
-                                            .on_click(|_, _, cx| {
-                                                let st = cx
-                                                    .global::<OverlayManagerGlobal>()
-                                                    .caption_state
-                                                    .clone();
-                                                st.update(cx, |s, cx| {
-                                                    s.font_size_px =
-                                                        (s.font_size_px - 2.0).max(14.0);
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("sub-font-inc")
-                                            .outline()
-                                            .xsmall()
-                                            .label("A+")
-                                            .on_click(|_, _, cx| {
-                                                let st = cx
-                                                    .global::<OverlayManagerGlobal>()
-                                                    .caption_state
-                                                    .clone();
-                                                st.update(cx, |s, cx| {
-                                                    s.font_size_px =
-                                                        (s.font_size_px + 2.0).min(36.0);
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    ),
                             ),
                     ),
             )
@@ -1372,7 +1298,7 @@ impl Render for ToolsView {
             .child(
                 v_flex()
                     .id("tools-sidebar-scroll")
-                    .w(px(LEFT_PANEL_WIDTH))
+                    .w(px(350.0))
                     .flex_shrink_0()
                     .h_full()
                     .overflow_y_scroll()

@@ -235,7 +235,7 @@ async function applySceneState(page, scene) {
       'settings-microphone': 'microphone',
       'settings-models': 'models',
       'settings-vocabulary': 'vocabulary',
-      'settings-llm-service': 'llm',
+      'settings-llm-service': 'llm_service',
       'settings-storage': 'storage',
       'settings-sync': 'sync',
       'settings-network': 'network',

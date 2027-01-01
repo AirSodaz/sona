@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -81,6 +81,8 @@ pub struct ProjectsView {
     has_more: bool,
     counts: HistoryWorkspaceItemCounts,
     selected_ids: HashSet<String>,
+    #[cfg(feature = "driver")]
+    driver_seeded: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -129,6 +131,8 @@ impl ProjectsView {
                 by_project_id: Default::default(),
             },
             selected_ids: HashSet::new(),
+            #[cfg(feature = "driver")]
+            driver_seeded: false,
             _subscriptions: vec![search_sub, state_sub],
         };
         view.refresh_query(cx);
@@ -175,6 +179,7 @@ impl ProjectsView {
         self.counts = counts;
         self.selected_ids = selected_ids;
         self.has_more = false;
+        self.driver_seeded = true;
         if let Some((id, title)) = opened_history {
             self.opened_history_id = Some(id);
             self.opened_history_title = Some(title);
@@ -254,6 +259,10 @@ impl ProjectsView {
     }
 
     pub fn refresh_query(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "driver")]
+        if self.driver_seeded {
+            return;
+        }
         let Some(rt_global) = cx.try_global::<RuntimeGlobal>() else {
             return;
         };
@@ -444,8 +453,6 @@ impl ProjectsView {
                 let pid_click = proj.id.clone();
                 let pid_drag = proj.id.clone();
                 let pid_drop = proj.id.clone();
-                let proj_for_edit = proj.clone();
-                let proj_for_del = proj.clone();
                 let drag_label = SharedString::from(proj.name.clone());
                 let count = self
                     .counts
@@ -462,8 +469,6 @@ impl ProjectsView {
                     .as_deref()
                     .and_then(parse_hex_color)
                     .unwrap_or(tokens.brand);
-                let weak_edit = entity_weak.clone();
-                let weak_del = entity_weak.clone();
 
                 h_flex()
                     .id(SharedString::from(format!("proj-row-{pid}")))
@@ -543,46 +548,10 @@ impl ProjectsView {
                             .text_color(tokens.text_muted)
                             .child(count.to_string()),
                     )
-                    .child(
-                        Button::new(SharedString::from(format!("proj-edit-{pid}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Settings)
-                            .on_click(move |_, window, cx| {
-                                let weak = weak_edit.clone();
-                                open_edit_project_dialog(
-                                    proj_for_edit.clone(),
-                                    move |_, cx| {
-                                        let _ = weak
-                                            .update(cx, |v, cx| v.reload_projects_and_query(cx));
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("proj-del-{pid}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Trash)
-                            .on_click(move |_, window, cx| {
-                                let weak = weak_del.clone();
-                                open_delete_project_dialog(
-                                    proj_for_del.clone(),
-                                    move |_, cx| {
-                                        let _ = weak.update(cx, |v, cx| {
-                                            v.set_scope(HistoryWorkspaceScope::All, cx);
-                                            v.reload_projects_and_query(cx);
-                                        });
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    )
             })
             .collect();
+
+        let _ = (weak_create.clone(),);
 
         v_flex()
             .w(px(LEFT_PANEL_WIDTH))
@@ -591,26 +560,18 @@ impl ProjectsView {
             .bg(tokens.bg_secondary)
             .child(
                 v_flex()
-                    .px(px(10.0))
-                    .pt(px(12.0))
-                    .pb(px(8.0))
+                    .px(px(12.0))
+                    .pt(px(14.0))
+                    .pb(px(10.0))
                     .gap(px(2.0))
                     .border_b_1()
                     .border_color(tokens.border)
                     .child(self.render_rail_scope_row(
                         "scope-all",
-                        IconName::FolderOpen,
-                        tr("projects.all", "All Transcripts"),
+                        IconName::List,
+                        tr("projects.all_items", "All Items"),
                         Some(all_count),
                         HistoryWorkspaceScope::All,
-                        cx,
-                    ))
-                    .child(self.render_rail_scope_row(
-                        "scope-inbox",
-                        IconName::Inbox,
-                        tr("projects.inbox", "Inbox"),
-                        Some(self.counts.inbox),
-                        HistoryWorkspaceScope::Inbox,
                         cx,
                     ))
                     .child(self.render_rail_scope_row(
@@ -628,10 +589,10 @@ impl ProjectsView {
                     .items_center()
                     .px(px(16.0))
                     .pt(px(14.0))
-                    .pb(px(6.0))
+                    .pb(px(8.0))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tokens.text_secondary)
                             .child(tr("nav.projects", "PROJECTS").to_uppercase()),
@@ -661,59 +622,28 @@ impl ProjectsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(10.0))
+                    .px(px(12.0))
                     .pb(px(12.0))
                     .gap(px(2.0))
-                    .children(if project_rows.is_empty() {
-                        vec![
-                            div()
-                                .p(px(14.0))
-                                .mt(px(4.0))
-                                .rounded(tokens.radius_md)
-                                .border_1()
-                                .border_dashed()
-                                .border_color(tokens.border)
-                                .text_xs()
-                                .text_color(tokens.text_muted)
-                                .child(tr(
-                                    "projects.no_projects",
-                                    "Create a project to organize recordings.",
-                                ))
-                                .into_any_element(),
-                        ]
-                    } else {
-                        project_rows
-                            .into_iter()
-                            .map(|r| r.into_any_element())
-                            .collect()
-                    }),
-            )
-            .child(
-                div()
-                    .p(px(12.0))
-                    .border_t_1()
-                    .border_color(tokens.border)
-                    .child(
-                        Button::new("projects-open-dashboard")
-                            .outline()
-                            .small()
-                            .w_full()
-                            .icon(IconName::ChartPie)
-                            .label(tr("dashboard.title", "Analytics Dashboard"))
-                            .on_click(|_, window, cx| {
-                                open_dashboard_dialog(window, cx);
-                            }),
-                    ),
+                    .child(self.render_rail_scope_row(
+                        "scope-inbox",
+                        IconName::Inbox,
+                        tr("projects.inbox", "Inbox"),
+                        Some(self.counts.inbox),
+                        HistoryWorkspaceScope::Inbox,
+                        cx,
+                    ))
+                    .children(project_rows.into_iter().map(|r| r.into_any_element())),
             )
     }
 
     fn render_scope_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let projects = &self.app_state.read(cx).projects;
-        let (eyebrow, title, subtitle, accent_dot) = match &self.scope {
+        let (icon, title, subtitle, accent_dot) = match &self.scope {
             HistoryWorkspaceScope::All => (
-                "WORKSPACE",
-                tr("projects.all", "All Transcripts"),
+                IconName::List,
+                tr("projects.all_items", "All Items"),
                 tr(
                     "projects.all_desc",
                     "Browse, search, and organize all recorded and imported transcripts.",
@@ -721,16 +651,16 @@ impl ProjectsView {
                 None,
             ),
             HistoryWorkspaceScope::Inbox => (
-                "WORKSPACE",
+                IconName::Inbox,
                 tr("projects.inbox", "Inbox"),
                 tr(
                     "projects.inbox_desc",
-                    "Unassigned transcripts waiting to be filed into projects.",
+                    "Inbox collects unassigned recordings and imports.",
                 ),
                 None,
             ),
             HistoryWorkspaceScope::Trash => (
-                "ARCHIVE",
+                IconName::Trash,
                 tr("projects.trash", "Trash"),
                 tr(
                     "projects.trash_desc",
@@ -746,7 +676,7 @@ impl ProjectsView {
                         .and_then(parse_hex_color)
                         .unwrap_or(tokens.brand);
                     (
-                        "PROJECT",
+                        IconName::Folder,
                         SharedString::from(p.name.clone()),
                         SharedString::from(if p.description.trim().is_empty() {
                             "Custom project workspace.".to_string()
@@ -757,7 +687,7 @@ impl ProjectsView {
                     )
                 } else {
                     (
-                        "PROJECT",
+                        IconName::Folder,
                         tr("nav.projects", "Project"),
                         SharedString::from(""),
                         None,
@@ -767,12 +697,12 @@ impl ProjectsView {
         };
 
         let total_secs: f64 = self.items.iter().map(|i| i.duration).sum();
-        let entity_weak = cx.entity().downgrade();
 
         v_flex()
             .w_full()
-            .px(px(24.0))
-            .py(px(16.0))
+            .px(px(28.0))
+            .pt(px(22.0))
+            .pb(px(16.0))
             .gap(px(8.0))
             .border_b_1()
             .border_color(tokens.border)
@@ -780,85 +710,144 @@ impl ProjectsView {
             .child(
                 h_flex()
                     .justify_between()
-                    .items_start()
+                    .items_center()
                     .gap(px(16.0))
                     .child(
-                        v_flex()
-                            .gap(px(4.0))
+                        h_flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(if let Some(c) = accent_dot {
+                                div()
+                                    .size(px(12.0))
+                                    .rounded_full()
+                                    .bg(c)
+                                    .flex_shrink_0()
+                                    .into_any_element()
+                            } else {
+                                Icon::new(icon)
+                                    .size(px(20.0))
+                                    .text_color(tokens.text_primary)
+                                    .into_any_element()
+                            })
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(20.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(tokens.text_secondary)
-                                    .child(eyebrow),
-                            )
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .children(accent_dot.map(|c| {
-                                        div().size(px(12.0)).rounded_full().bg(c).flex_shrink_0()
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_xl()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(tokens.text_primary)
-                                            .child(title),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(tokens.text_secondary)
-                                    .child(subtitle),
+                                    .text_color(tokens.text_primary)
+                                    .child(title),
                             ),
                     )
                     .child(
                         h_flex()
-                            .gap(px(8.0))
+                            .items_center()
+                            .gap(px(4.0))
+                            .children(match &self.scope {
+                                HistoryWorkspaceScope::Project { project_id } => {
+                                    let proj_opt = self
+                                        .app_state
+                                        .read(cx)
+                                        .projects
+                                        .iter()
+                                        .find(|p| p.id == *project_id)
+                                        .cloned();
+                                    let weak = cx.entity().downgrade();
+                                    proj_opt.map(|proj| {
+                                        let p_edit = proj.clone();
+                                        let p_del = proj;
+                                        let w_edit = weak.clone();
+                                        let w_del = weak;
+                                        h_flex()
+                                            .gap(px(4.0))
+                                            .child(
+                                                Button::new("project-scope-edit")
+                                                    .ghost()
+                                                    .small()
+                                                    .icon(IconName::Settings)
+                                                    .on_click(move |_, window, cx| {
+                                                        let w = w_edit.clone();
+                                                        open_edit_project_dialog(
+                                                            p_edit.clone(),
+                                                            move |_, cx| {
+                                                                let _ = w.update(cx, |v, cx| {
+                                                                    v.reload_projects_and_query(cx)
+                                                                });
+                                                            },
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("project-scope-del")
+                                                    .ghost()
+                                                    .small()
+                                                    .icon(IconName::Trash)
+                                                    .on_click(move |_, window, cx| {
+                                                        let w = w_del.clone();
+                                                        open_delete_project_dialog(
+                                                            p_del.clone(),
+                                                            move |_, cx| {
+                                                                let _ = w.update(cx, |v, cx| {
+                                                                    v.set_scope(
+                                                                        HistoryWorkspaceScope::All,
+                                                                        cx,
+                                                                    );
+                                                                    v.reload_projects_and_query(cx);
+                                                                });
+                                                            },
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }),
+                                            )
+                                    })
+                                }
+                                _ => None,
+                            })
                             .child(
-                                Button::new("projects-header-new")
-                                    .outline()
+                                Button::new("projects-open-dashboard")
+                                    .ghost()
                                     .small()
-                                    .icon(IconName::Plus)
-                                    .label(tr("projects.new_project", "New Project"))
-                                    .on_click(move |_, window, cx| {
-                                        let weak = entity_weak.clone();
-                                        open_create_project_dialog(
-                                            move |_, cx| {
-                                                let _ = weak.update(cx, |v, cx| {
-                                                    v.reload_projects_and_query(cx)
-                                                });
-                                            },
-                                            window,
-                                            cx,
-                                        );
+                                    .icon(IconName::ChartPie)
+                                    .tooltip(tr("dashboard.title", "Analytics Dashboard"))
+                                    .on_click(|_, window, cx| {
+                                        open_dashboard_dialog(window, cx);
                                     }),
                             ),
                     ),
             )
             .child(
+                div()
+                    .text_size(px(13.5))
+                    .text_color(tokens.text_secondary)
+                    .child(subtitle),
+            )
+            .child(
                 h_flex()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .items_center()
-                    .text_xs()
-                    .text_color(tokens.text_muted)
-                    .child(format!("{} transcripts", self.total_count))
+                    .text_size(px(12.0))
+                    .text_color(tokens.text_secondary)
+                    .child("Items")
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text_primary)
+                            .child(self.total_count.to_string()),
+                    )
                     .child("·")
-                    .child(format!("{} total audio", format_duration(total_secs))),
+                    .child("Total duration")
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text_primary)
+                            .child(format_duration(total_secs)),
+                    ),
             )
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
-        let sort_label = match self.sort_order {
-            HistoryWorkspaceSortOrder::Newest => "Newest",
-            HistoryWorkspaceSortOrder::Oldest => "Oldest",
-            HistoryWorkspaceSortOrder::DurationDesc => "Longest",
-            HistoryWorkspaceSortOrder::TitleAsc => "A–Z",
-            _ => "Sort",
-        };
 
         let view_buttons = [
             (ProjectsViewMode::List, "view-mode-list", IconName::List, "List view"),
@@ -881,17 +870,13 @@ impl ProjectsView {
             .justify_between()
             .items_center()
             .gap(px(12.0))
-            .px(px(24.0))
-            .py(px(10.0))
-            .border_b_1()
-            .border_color(tokens.border)
+            .px(px(28.0))
+            .py(px(14.0))
             .flex_shrink_0()
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w_0()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .child(
                         div().w(px(260.0)).child(
                             Input::new(&self.search_input)
@@ -901,55 +886,11 @@ impl ProjectsView {
                         ),
                     )
                     .child(
-                        h_flex()
-                            .p(px(2.0))
-                            .gap(px(2.0))
-                            .rounded(tokens.radius_sm)
-                            .bg(tokens.bg_secondary)
-                            .border_1()
-                            .border_color(tokens.border)
-                            .child(
-                                Button::new("flt-all")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(self.filter_type == HistoryWorkspaceFilterType::All)
-                                    .label(tr("common.all", "All"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.filter_type = HistoryWorkspaceFilterType::All;
-                                        this.refresh_query(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("flt-rec")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(
-                                        self.filter_type == HistoryWorkspaceFilterType::Recording,
-                                    )
-                                    .label(tr("projects.rec", "Recordings"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.filter_type = HistoryWorkspaceFilterType::Recording;
-                                        this.refresh_query(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("flt-batch")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(self.filter_type == HistoryWorkspaceFilterType::Batch)
-                                    .label(tr("projects.files", "Files"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.filter_type = HistoryWorkspaceFilterType::Batch;
-                                        this.refresh_query(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
                         Button::new("proj-sort-cycle")
-                            .outline()
-                            .xsmall()
+                            .ghost()
+                            .small()
                             .icon(IconName::SlidersHorizontal)
-                            .label(sort_label)
+                            .tooltip("Filter & Sort")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cycle_sort(cx);
                             })),
@@ -957,49 +898,36 @@ impl ProjectsView {
             )
             .child(
                 h_flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(tokens.text_muted)
-                            .child(format!("{} items", self.total_count)),
-                    )
-                    .child(
+                    .p(px(3.0))
+                    .gap(px(2.0))
+                    .rounded(tokens.radius_sm)
+                    .bg(tokens.bg_elevated)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .children(view_buttons.into_iter().map(|(mode, id, icon, tip)| {
+                        let active = self.view_mode == mode;
                         h_flex()
-                            .p(px(2.0))
-                            .gap(px(2.0))
-                            .rounded(tokens.radius_sm)
-                            .bg(tokens.bg_secondary)
-                            .border_1()
-                            .border_color(tokens.border)
-                            .children(view_buttons.into_iter().map(|(mode, id, icon, tip)| {
-                                let active = self.view_mode == mode;
-                                h_flex()
-                                    .id(id)
-                                    .size(px(28.0))
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(tokens.radius_xs)
-                                    .when(active, |this| {
-                                        this.bg(tokens.bg_elevated)
-                                            .shadow_2xs()
-                                            .text_color(tokens.text_primary)
-                                    })
-                                    .when(!active, |this| {
-                                        this.text_color(tokens.text_secondary)
-                                            .hover(|s| s.bg(tokens.bg_hover))
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_view_mode(mode, cx);
-                                    }))
-                                    .child(Icon::new(icon).xsmall())
-                                    .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tip)
-                                            .build(window, cx)
-                                    })
-                            })),
-                    ),
+                            .id(id)
+                            .size(px(28.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(tokens.radius_xs)
+                            .when(active, |this| {
+                                this.bg(tokens.bg_secondary)
+                                    .text_color(tokens.text_primary)
+                            })
+                            .when(!active, |this| {
+                                this.text_color(tokens.text_secondary)
+                                    .hover(|s| s.bg(tokens.bg_hover))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_view_mode(mode, cx);
+                            }))
+                            .child(Icon::new(icon).xsmall())
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                            })
+                    })),
             )
     }
 

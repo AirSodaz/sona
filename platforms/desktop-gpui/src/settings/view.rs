@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -15,6 +17,7 @@ use sona_core::network::{NetworkProxyConfig, NetworkProxyMode};
 use sona_desktop_runtime::network::{extract_network_settings_from_config, test_network_proxy};
 use sona_desktop_runtime::{AudioDevicesSnapshot, StorageDiskBreakdown};
 
+use crate::components::sona::{SonaButton, SonaSelectTrigger};
 use crate::i18n::{Locale, set_locale, tr};
 use crate::platform::{
     install_native_menus, open_external_url, open_in_system, platform_display_backend,
@@ -25,6 +28,8 @@ use crate::settings::release_notes::open_release_notes_dialog;
 use crate::settings::search::{SETTINGS_TAB_GROUPS, SettingsTab, search_settings};
 use crate::theme::{SonaTheme, SonaThemeTokens, ThemePreference, apply_sona_theme};
 
+type CloseSettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Retained stateful Settings center view supporting all 4 groups / 10 tabs,
 /// live instant search, real SQLite config persistence, device enumeration,
 /// model catalog inspection, LLM provider listing, storage breakdown,
@@ -32,6 +37,7 @@ use crate::theme::{SonaTheme, SonaThemeTokens, ThemePreference, apply_sona_theme
 pub struct SettingsView {
     app_state: Entity<AppState>,
     active_tab: SettingsTab,
+    on_close: Option<CloseSettingsHandler>,
     search_input: Entity<InputState>,
     search_query: String,
     model_scenario_live: bool,
@@ -178,6 +184,7 @@ impl SettingsView {
         Self {
             app_state,
             active_tab: initial_tab,
+            on_close: None,
             search_input,
             search_query: String::new(),
             model_scenario_live: true,
@@ -210,6 +217,10 @@ impl SettingsView {
     pub fn set_active_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         cx.notify();
+    }
+
+    pub fn set_on_close(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_close = Some(Rc::new(handler));
     }
 
     fn persist_setting(&self, key: &str, value: serde_json::Value, cx: &App) {
@@ -250,20 +261,53 @@ impl SettingsView {
         let searching = !self.search_query.trim().is_empty();
 
         v_flex()
-            .w(px(240.0))
+            .w(px(280.0))
             .flex_shrink_0()
             .h_full()
-            .py(px(14.0))
+            .py(px(16.0))
             .gap(px(8.0))
             .bg(tokens.bg_secondary)
             .border_r_1()
             .border_color(tokens.border)
             .child(
                 div().px(px(14.0)).pb(px(4.0)).child(
-                    Input::new(&self.search_input)
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).xsmall()),
+                    h_flex()
+                        .w_full()
+                        .h(px(34.0))
+                        .px(px(10.0))
+                        .gap(px(8.0))
+                        .items_center()
+                        .rounded(tokens.radius_sm)
+                        .bg(tokens.bg_elevated)
+                        .border_1()
+                        .border_color(tokens.border)
+                        .child(
+                            Icon::new(IconName::Search)
+                                .size(px(13.0))
+                                .text_color(tokens.text_muted),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .text_color(tokens.text_muted)
+                                .child(if self.search_query.is_empty() {
+                                    tr("settings.search_placeholder", "Search settings...")
+                                } else {
+                                    SharedString::from(self.search_query.clone())
+                                }),
+                        )
+                        .child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(tokens.bg_secondary)
+                                .text_size(px(10.5))
+                                .text_color(tokens.text_tertiary)
+                                .child("Ctrl F"),
+                        ),
                 ),
             )
             .child(if searching {
@@ -356,7 +400,7 @@ impl SettingsView {
                                 h_flex()
                                     .id(tab.id())
                                     .w_full()
-                                    .h(px(38.0))
+                                    .h(px(40.0))
                                     .px(px(10.0))
                                     .gap(px(10.0))
                                     .items_center()
@@ -555,7 +599,7 @@ impl SettingsView {
             .child(
                 div()
                     .w_full()
-                    .h(px(84.0))
+                    .h(px(152.0))
                     .rounded(tokens.radius_md)
                     .border_2()
                     .border_color(if active {
@@ -588,116 +632,187 @@ impl SettingsView {
         let state = self.app_state.read(cx);
         let current_pref = state.theme_preference;
         let current_locale = state.locale;
-
-        let locale_buttons: Vec<_> = Locale::ALL
-            .into_iter()
-            .map(|loc| {
-                let id = SharedString::from(format!("settings-locale-{}", loc.code()));
-                Button::new(id)
-                    .outline()
-                    .small()
-                    .selected(current_locale == loc)
-                    .label(loc.native_name())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        set_locale(loc, cx);
-                        install_native_menus(cx);
-                        this.persist_setting("language", json!(loc.code()), cx);
-                        this.app_state.update(cx, |s, cx| {
-                            s.locale = loc;
-                            cx.notify();
-                        });
-                    }))
-            })
-            .collect();
+        let next_locale = {
+            let idx = Locale::ALL
+                .iter()
+                .position(|l| *l == current_locale)
+                .unwrap_or(0);
+            Locale::ALL[(idx + 1) % Locale::ALL.len()]
+        };
 
         v_flex()
-            .gap(px(20.0))
+            .gap(px(22.0))
+            .pt(px(28.0))
             .child(
-                v_flex()
-                    .gap(px(10.0))
+                h_flex()
+                    .items_center()
+                    .gap(px(8.0))
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_primary)
-                            .child(tr("settings.appearance", "Appearance")),
+                        Icon::new(IconName::Languages)
+                            .size(px(15.0))
+                            .text_color(tokens.text_secondary),
                     )
                     .child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(14.0))
-                            .child(self.render_theme_preview_card(
-                                ThemePreference::Light,
-                                tr("settings.theme_light", "Light"),
-                                current_pref == ThemePreference::Light,
-                                cx,
-                            ))
-                            .child(self.render_theme_preview_card(
-                                ThemePreference::Dark,
-                                tr("settings.theme_dark", "Dark"),
-                                current_pref == ThemePreference::Dark,
-                                cx,
-                            ))
-                            .child(self.render_theme_preview_card(
-                                ThemePreference::Auto,
-                                tr("common.auto", "Automatic"),
-                                current_pref == ThemePreference::Auto,
-                                cx,
-                            )),
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text_primary)
+                            .child("General Preferences"),
                     ),
             )
             .child(
                 v_flex()
-                    .gap(px(10.0))
-                    .pt(px(16.0))
-                    .border_t_1()
-                    .border_color(tokens.border)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_primary)
-                            .child(tr("settings.language", "Language")),
-                    )
-                    .child(h_flex().flex_wrap().gap_2().children(locale_buttons)),
-            )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .p(px(14.0))
+                    .w_full()
                     .rounded(tokens.radius_md)
-                    .bg(tokens.bg_elevated)
+                    .bg(tokens.bg_primary)
                     .border_1()
                     .border_color(tokens.border)
-                    .shadow_2xs()
                     .child(
-                        v_flex()
-                            .gap_1()
+                        h_flex()
+                            .w_full()
+                            .px(px(20.0))
+                            .py(px(28.0))
+                            .justify_between()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(tokens.border_subtle)
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(tokens.text_primary)
-                                    .child(tr("settings.minimize_to_tray", "Minimize to Tray")),
+                                v_flex()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tokens.text_primary)
+                                            .child(tr("settings.language", "Language")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(tokens.text_secondary)
+                                            .child("Change the display language."),
+                                    ),
                             )
                             .child(
+                                SonaSelectTrigger::new(
+                                    "settings-locale-select",
+                                    current_locale.native_name(),
+                                )
+                                .width(180.0)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    set_locale(next_locale, cx);
+                                    install_native_menus(cx);
+                                    this.persist_setting("language", json!(next_locale.code()), cx);
+                                    this.app_state.update(cx, |s, cx| {
+                                        s.locale = next_locale;
+                                        cx.notify();
+                                    });
+                                })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .px(px(20.0))
+                            .py(px(18.0))
+                            .gap(px(14.0))
+                            .border_b_1()
+                            .border_color(tokens.border_subtle)
+                            .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(tokens.text_secondary)
-                                    .child(tr(
-                                        "settings.minimize_to_tray_desc",
-                                        "Keep Sona running in the system tray when closing the main window.",
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tokens.text_primary)
+                                    .child(tr("settings.theme", "Theme")),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(16.0))
+                                    .child(self.render_theme_preview_card(
+                                        ThemePreference::Light,
+                                        tr("settings.theme_light", "Light"),
+                                        current_pref == ThemePreference::Light,
+                                        cx,
+                                    ))
+                                    .child(self.render_theme_preview_card(
+                                        ThemePreference::Dark,
+                                        tr("settings.theme_dark", "Dark"),
+                                        current_pref == ThemePreference::Dark,
+                                        cx,
+                                    ))
+                                    .child(self.render_theme_preview_card(
+                                        ThemePreference::Auto,
+                                        tr("common.auto", "Automatic"),
+                                        current_pref == ThemePreference::Auto,
+                                        cx,
                                     )),
                             ),
                     )
                     .child(
-                        Switch::new("settings-minimize-to-tray")
-                            .checked(self.minimize_to_tray)
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.minimize_to_tray = *checked;
-                                this.persist_setting("minimizeToTrayOnExit", json!(*checked), cx);
-                                cx.notify();
-                            })),
+                        h_flex()
+                            .w_full()
+                            .px(px(20.0))
+                            .py(px(18.0))
+                            .justify_between()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(tokens.border_subtle)
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tokens.text_primary)
+                                    .child("Font"),
+                            )
+                            .child(
+                                SonaSelectTrigger::new("settings-font-select", "System Default")
+                                    .width(180.0),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px(px(20.0))
+                            .py(px(18.0))
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tokens.text_primary)
+                                            .child(tr(
+                                                "settings.minimize_to_tray",
+                                                "Minimize to Tray",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(tokens.text_secondary)
+                                            .child(tr(
+                                                "settings.minimize_to_tray_desc",
+                                                "Keep Sona running in the system tray when closing the main window.",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("settings-minimize-to-tray")
+                                    .checked(self.minimize_to_tray)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.minimize_to_tray = *checked;
+                                        this.persist_setting(
+                                            "minimizeToTrayOnExit",
+                                            json!(*checked),
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
     }
@@ -1634,6 +1749,20 @@ impl SettingsView {
     fn render_active_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let header_title = self.active_tab.label();
+        let header_icon = Self::tab_icon(self.active_tab);
+        let subtitle = match self.active_tab {
+            SettingsTab::General => "Manage basic application behaviors and appearance.",
+            SettingsTab::Shortcuts => "Configure global and in-app keyboard shortcuts.",
+            SettingsTab::About => "Version information, updates, and third-party notices.",
+            SettingsTab::Microphone => "Select audio capture inputs and signal processing.",
+            SettingsTab::Models => "Manage local and cloud speech recognition engines.",
+            SettingsTab::Vocabulary => "Customize hotwords, replacements, and speaker profiles.",
+            SettingsTab::LlmService => "Configure AI providers for polishing, translation, and summaries.",
+            SettingsTab::Storage => "Inspect disk usage and data directory locations.",
+            SettingsTab::Sync => "Synchronize transcripts and settings across devices.",
+            SettingsTab::Network => "Configure HTTP/SOCKS proxies and download mirrors.",
+        };
+        let on_close = self.on_close.clone();
 
         let body = match self.active_tab {
             SettingsTab::General => self.render_general_tab(cx).into_any_element(),
@@ -1653,19 +1782,52 @@ impl SettingsView {
             .flex_1()
             .h_full()
             .overflow_y_scroll()
-            .px(px(28.0))
-            .py(px(20.0))
-            .gap(px(16.0))
+            .px(px(36.0))
+            .py(px(32.0))
+            .gap(px(24.0))
             .bg(tokens.bg_primary)
             .child(
-                div()
-                    .pb(px(12.0))
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_start()
+                    .pb(px(16.0))
                     .border_b_1()
-                    .border_color(tokens.border)
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.text_primary)
-                    .child(header_title),
+                    .border_color(tokens.border_subtle)
+                    .child(
+                        v_flex()
+                            .gap(px(4.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        Icon::new(header_icon)
+                                            .size(px(20.0))
+                                            .text_color(tokens.text_primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(20.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(tokens.text_primary)
+                                            .child(header_title),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(tokens.text_secondary)
+                                    .child(subtitle),
+                            ),
+                    )
+                    .children(on_close.map(|handler| {
+                        SonaButton::new("settings-close-btn")
+                            .ghost()
+                            .sm()
+                            .icon(IconName::Close)
+                            .on_click(move |_, window, cx| handler(window, cx))
+                    })),
             )
             .child(body)
     }
@@ -1673,15 +1835,10 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = SonaTheme::global(cx).tokens;
         h_flex()
-            .w_full()
-            .h(px(620.0))
+            .size_full()
             .items_stretch()
-            .rounded(tokens.radius_lg)
             .overflow_hidden()
-            .border_1()
-            .border_color(tokens.border)
             .child(self.render_sidebar(cx))
             .child(self.render_active_pane(cx))
     }

@@ -29,7 +29,7 @@ use crate::projects::ProjectsViewMode;
 use crate::projects::dashboard::open_dashboard_dialog;
 use crate::projects::modals::open_create_project_dialog;
 use crate::runtime::{AppMode, ToolId};
-use crate::settings::{SettingsTab, open_diagnostics_dialog, open_settings_dialog_on_tab};
+use crate::settings::{SettingsTab, open_diagnostics_dialog};
 use crate::theme::{ThemePreference, apply_sona_theme};
 use crate::workspace::CreateSection;
 use crate::workspace::url_stream_modal::open_url_stream_dialog;
@@ -63,7 +63,9 @@ struct LoadedSeed {
     batch_items: Vec<BatchQueueItem>,
     live_elapsed_ms: u64,
     live_waveform_bars: Vec<f32>,
+    #[allow(dead_code)]
     caption_primary: SharedString,
+    #[allow(dead_code)]
     caption_secondary: SharedString,
 }
 
@@ -461,7 +463,7 @@ fn apply_scene(
     window.close_all_dialogs(cx);
     close_caption_window(cx);
     close_voice_typing_overlay(cx);
-    shell.set_project_menu_open(false);
+    shell.set_driver_overlays(false, false, false, None);
 
     // 2. Apply theme & locale
     let pref = ThemePreference::parse(&req.theme);
@@ -540,9 +542,14 @@ fn apply_scene(
 
     shell.workbench().update(cx, |wb, cx| {
         if show_populated_transcript {
+            let wb_title = if req.mode == "projects" {
+                seed.transcript_title.clone()
+            } else {
+                SharedString::from("Live Record")
+            };
             wb.apply_driver_state(
                 Some("hist-01".to_string()),
-                seed.transcript_title.clone(),
+                wb_title,
                 seed.transcript_segments.clone(),
                 req.substate == "transcript-search",
                 if req.substate == "transcript-search" {
@@ -605,7 +612,7 @@ fn apply_scene(
 
     shell.projects_view().update(cx, |pv, cx| {
         pv.apply_driver_state(
-            HistoryWorkspaceScope::All,
+            HistoryWorkspaceScope::Inbox,
             view_mode,
             proj_items,
             proj_counts,
@@ -617,7 +624,17 @@ fn apply_scene(
 
     // 6. Open requested popover / modal / independent overlay
     match req.substate.as_str() {
-        "project-selector" => shell.set_project_menu_open(true),
+        "project-selector" => shell.set_driver_overlays(true, false, false, None),
+        "notifications-populated" | "notifications-empty" => {
+            shell.set_driver_overlays(false, true, false, None);
+        }
+        "first-run-guide" => shell.set_driver_overlays(false, false, true, None),
+        "error-dialog" => shell.set_driver_overlays(
+            false,
+            false,
+            false,
+            Some((SharedString::from("Error"), SharedString::from(""))),
+        ),
         "url-import-modal" => {
             open_url_stream_dialog(
                 TranscriptionOptionsSnapshot::default(),
@@ -650,14 +667,14 @@ fn apply_scene(
                 "settings-network" => SettingsTab::Network,
                 _ => SettingsTab::General,
             };
-            open_settings_dialog_on_tab(shell.app_state().clone(), tab, window, cx);
+            shell.open_settings_on_tab(tab, window, cx);
         }
         "caption-window" if req.mode == "overlay" => {
             let state = cx.global::<OverlayManagerGlobal>().caption_state.clone();
             state.update(cx, |s, cx| {
-                s.primary_text = seed.caption_primary.clone();
-                s.translation_text = Some(seed.caption_secondary.clone());
-                s.bilingual = true;
+                s.primary_text = SharedString::default();
+                s.translation_text = None;
+                s.bilingual = false;
                 cx.notify();
             });
             open_caption_window(cx);
