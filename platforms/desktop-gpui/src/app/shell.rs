@@ -660,7 +660,7 @@ impl SonaShell {
             .count()
     }
 
-    fn render_project_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_project_selector(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let state = self.app_state.read(cx);
         let active_id = state.active_project_id.clone();
@@ -677,6 +677,16 @@ impl SonaShell {
         let projects = state.projects.clone();
         let is_open = self.project_menu_open;
         let inbox_count = self.project_item_count(None, cx);
+        let proj_search_focused = self
+            .project_search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let trigger_focus = window
+            .use_keyed_state("header-proj-sel-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let focus_ring = tokens.control_focus_ring();
 
         div()
             .relative()
@@ -702,6 +712,9 @@ impl SonaShell {
                         tokens.border
                     })
                     .cursor_pointer()
+                    .track_focus(&trigger_focus)
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.shadow(focus_ring.clone()))
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
@@ -849,9 +862,20 @@ impl SonaShell {
                                 .gap(px(6.0))
                                 .items_center()
                                 .rounded(px(8.0))
-                                .bg(tokens.bg_secondary)
+                                .bg(if proj_search_focused {
+                                    tokens.field_focus_surface
+                                } else {
+                                    tokens.bg_secondary
+                                })
                                 .border_1()
-                                .border_color(tokens.border_hover)
+                                .border_color(if proj_search_focused {
+                                    tokens.field_focus_border
+                                } else {
+                                    tokens.border
+                                })
+                                .when(proj_search_focused, |this| {
+                                    this.shadow(tokens.field_focus_shadow())
+                                })
                                 .child(
                                     Icon::new(IconName::Search)
                                         .size(px(14.0))
@@ -1072,7 +1096,7 @@ impl SonaShell {
             )
     }
 
-    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let state = self.app_state.read(cx);
         let sync_label = state.sync_status_label.clone();
@@ -1113,7 +1137,7 @@ impl SonaShell {
                                     .rounded(px(6.0))
                                     .flex_shrink_0(),
                             )
-                            .child(self.render_project_selector(cx)),
+                            .child(self.render_project_selector(window, cx)),
                     )
                     .child(
                         div()

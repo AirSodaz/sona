@@ -5,7 +5,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FontWeight,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, transparent_black,
 };
@@ -374,9 +374,9 @@ impl SettingsView {
             SettingsTab::Shortcuts => IconName::Keyboard,
             SettingsTab::About => IconName::Info,
             SettingsTab::Microphone => IconName::Mic,
-            SettingsTab::Models => IconName::Cpu,
+            SettingsTab::Models => IconName::Box,
             SettingsTab::Vocabulary => IconName::Book,
-            SettingsTab::LlmService => IconName::Sparkles,
+            SettingsTab::LlmService => IconName::Bot,
             SettingsTab::Storage => IconName::HardDrive,
             SettingsTab::Sync => IconName::Cloud,
             SettingsTab::Network => IconName::Globe,
@@ -546,10 +546,12 @@ impl SettingsView {
             )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let search_hits = search_settings(&self.search_query);
         let searching = !self.search_query.trim().is_empty();
+        let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
+        let tab_focus_ring = tokens.control_focus_ring();
 
         v_flex()
             .w(px(280.0))
@@ -571,7 +573,20 @@ impl SettingsView {
                         .gap(px(8.0))
                         .items_center()
                         .rounded(px(RADIUS_SM))
-                        .bg(tokens.bg_secondary_soft)
+                        .bg(if search_focused {
+                            tokens.field_focus_surface
+                        } else {
+                            tokens.bg_secondary_soft
+                        })
+                        .border_1()
+                        .border_color(if search_focused {
+                            tokens.field_focus_border
+                        } else {
+                            transparent_black()
+                        })
+                        .when(search_focused, |this| {
+                            this.shadow(tokens.field_focus_shadow())
+                        })
                         .child(
                             Icon::new(IconName::Search)
                                 .size(px(14.0))
@@ -690,6 +705,15 @@ impl SettingsView {
                             )
                             .children(group.tabs.iter().copied().map(|tab| {
                                 let is_active = self.active_tab == tab;
+                                let tab_focus = window
+                                    .use_keyed_state(
+                                        SharedString::from(format!("settings-tab-focus-{}", tab.id())),
+                                        cx,
+                                        |_, cx| cx.focus_handle(),
+                                    )
+                                    .read(cx)
+                                    .clone();
+                                let ring = tab_focus_ring.clone();
                                 h_flex()
                                     .id(tab.id())
                                     .w_full()
@@ -708,6 +732,9 @@ impl SettingsView {
                                         this.hover(|s| s.bg(tokens.bg_hover))
                                     })
                                     .cursor_pointer()
+                                    .track_focus(&tab_focus)
+                                    .tab_stop(true)
+                                    .focus_visible(move |s| s.shadow(ring.clone()))
                                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                         window.prevent_default();
                                         cx.stop_propagation();
@@ -804,7 +831,7 @@ impl SettingsView {
                     .children(on_close.map(|handler| {
                         SonaButton::new("settings-close-btn")
                             .ghost()
-                            .sm()
+                            .md()
                             .icon(IconName::Close)
                             .on_click(move |_, window, cx| handler(window, cx))
                     })),
@@ -823,12 +850,12 @@ impl SettingsView {
                         v_flex()
                             .w_full()
                             .max_w(px(776.0))
-                            .gap(px(40.0))
+                            .gap(px(44.0))
                             .children(show_page_header.then(|| {
                                 v_flex()
                                     .w_full()
                                     .gap(px(6.0))
-                                    .pb(px(28.0))
+                                    .pb(px(30.0))
                                     .border_b_1()
                                     .border_color(tokens.border)
                                     .child(
@@ -862,7 +889,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .size_full()
             .items_stretch()
@@ -876,7 +903,7 @@ impl Render for SettingsView {
                     }
                 }),
             )
-            .child(self.render_sidebar(cx))
+            .child(self.render_sidebar(window, cx))
             .child(self.render_active_pane(cx))
     }
 }

@@ -852,10 +852,10 @@ mod tests {
         click_selector(&mut visual_cx, "live-src-opt-sys");
 
         click_selector(&mut visual_cx, "parameter-settings-trigger");
+        click_selector(&mut visual_cx, "opt-model-select");
+        click_selector(&mut visual_cx, "param-model-opt-whisper-large-v3-turbo");
         click_selector(&mut visual_cx, "opt-source-lang");
         click_selector(&mut visual_cx, "param-lang-opt-ja");
-        click_selector(&mut visual_cx, "opt-translation-target");
-        click_selector(&mut visual_cx, "param-trans-opt-en");
 
         // 5. Settings modal + Language dropdown inside Settings
         click_selector(&mut visual_cx, "header-settings");

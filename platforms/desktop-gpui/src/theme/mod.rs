@@ -85,6 +85,9 @@ pub struct SonaThemeTokens {
     pub border: Hsla,
     pub border_hover: Hsla,
     pub border_subtle: Hsla,
+    pub field_focus_surface: Hsla,
+    pub field_focus_border: Hsla,
+    pub field_focus_halo: Hsla,
     pub brand: Hsla,
     pub brand_light: Hsla,
     pub brand_glow: Hsla,
@@ -148,6 +151,9 @@ impl SonaThemeTokens {
             border: hsla_from_rgba(p.border),
             border_hover: hsla_from_rgba(p.border_hover),
             border_subtle: hsla_from_rgba(p.border_subtle),
+            field_focus_surface: hsla_from_rgba(p.apple_field_focus_surface),
+            field_focus_border: hsla_from_rgba(p.apple_field_focus_border),
+            field_focus_halo: hsla_from_rgba(p.apple_field_focus_halo),
             brand: hsla_from_rgba(p.brand),
             brand_light: hsla_from_rgba(p.brand_light),
             brand_glow: hsla_from_rgba(p.brand_glow),
@@ -211,6 +217,85 @@ impl SonaThemeTokens {
 
     pub fn modal_shadow_panel(&self) -> Vec<BoxShadow> {
         box_shadows(self.palette.modal_shadow_panel)
+    }
+
+    /// Exact Tauri `--apple-control-focus-ring`:
+    /// `0 0 0 2px bg_primary, 0 0 0 4px accent_primary@18%`.
+    pub fn control_focus_ring(&self) -> Vec<BoxShadow> {
+        let halo_alpha = match self.resolved {
+            ResolvedTheme::Light => 0x2e,
+            ResolvedTheme::Dark => 0x42,
+        };
+        let outer = hsla_from_rgba((self.palette.accent_primary & 0xffff_ff00) | halo_alpha);
+        vec![
+            BoxShadow {
+                color: self.bg_primary,
+                offset: gpui_kit::point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(2.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: outer,
+                offset: gpui_kit::point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(4.0),
+                inset: false,
+            },
+        ]
+    }
+
+    /// Exact Tauri `--button-danger-focus-ring`:
+    /// `0 0 0 2px bg_primary, 0 0 0 4px error@24%`.
+    pub fn danger_focus_ring(&self) -> Vec<BoxShadow> {
+        let outer = hsla_from_rgba((self.palette.danger & 0xffff_ff00) | 0x3d);
+        vec![
+            BoxShadow {
+                color: self.bg_primary,
+                offset: gpui_kit::point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(2.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: outer,
+                offset: gpui_kit::point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(4.0),
+                inset: false,
+            },
+        ]
+    }
+
+    /// Exact Tauri `--apple-field-focus-shadow` (`0 0 0 3px field_focus_halo`).
+    pub fn field_focus_shadow(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow {
+                color: hsla_from_rgba(self.palette.apple_control_topline),
+                offset: gpui_kit::point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+            BoxShadow {
+                color: self.field_focus_halo,
+                offset: gpui_kit::point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(3.0),
+                inset: false,
+            },
+        ]
+    }
+
+    /// Soft red glow matching Tauri's `.control-button.start` (`0 4px 12px recording_glow`).
+    pub fn recording_button_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.recording_glow,
+            offset: gpui_kit::point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
     }
 
     pub fn shadow_xs(&self) -> Vec<BoxShadow> {

@@ -6,14 +6,13 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, Context, Entity, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, fill, point, px, size,
-    white,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, deferred, div, fill, point,
+    px, size, white,
 };
 use serde_json::json;
 use sona_core::history::{
@@ -26,12 +25,12 @@ use sona_desktop_runtime::{
 };
 
 use crate::components::sona::{
-    SonaButton, SonaDropdownMenu, SonaDropdownOption, SonaSelectTrigger,
+    SonaButton, SonaDropdownMenu, SonaDropdownOption, SonaSelectTrigger, SonaSwitch,
 };
 use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
 use crate::i18n::tr;
 use crate::runtime::{AppState, RuntimeGlobal};
-use crate::theme::{FONT_SIZE_SM, FONT_SIZE_XS, RADIUS_LG, SonaTheme};
+use crate::theme::{FONT_SIZE_SM, FONT_SIZE_XS, RADIUS_LG, SHADOW_LG, SonaTheme, box_shadows};
 use crate::transcript::TranscriptWorkbench;
 use url_stream_modal::open_url_stream_dialog;
 
@@ -56,9 +55,10 @@ pub struct CreateWorkspaceView {
     capture_snapshot: LiveCaptureSnapshot,
     capture_error: Option<SharedString>,
     options: TranscriptionOptionsSnapshot,
+    enable_timeline: bool,
     options_popover_open: bool,
+    param_model_menu_open: bool,
     param_lang_menu_open: bool,
-    param_trans_menu_open: bool,
     queue_items: Vec<BatchQueueItem>,
     _meter_task: Option<Task<()>>,
 }
@@ -113,9 +113,10 @@ impl CreateWorkspaceView {
             capture_snapshot,
             capture_error: None,
             options,
+            enable_timeline: false,
             options_popover_open: false,
+            param_model_menu_open: false,
             param_lang_menu_open: false,
-            param_trans_menu_open: false,
             queue_items,
             _meter_task: None,
         }
@@ -129,8 +130,8 @@ impl CreateWorkspaceView {
         self.active_section = section;
         self.options_popover_open = false;
         self.source_menu_open = false;
+        self.param_model_menu_open = false;
         self.param_lang_menu_open = false;
-        self.param_trans_menu_open = false;
         cx.notify();
     }
 
@@ -170,8 +171,8 @@ impl CreateWorkspaceView {
     pub fn toggle_options_popover(&mut self, cx: &mut Context<Self>) {
         self.options_popover_open = !self.options_popover_open;
         self.source_menu_open = false;
+        self.param_model_menu_open = false;
         self.param_lang_menu_open = false;
-        self.param_trans_menu_open = false;
         cx.notify();
     }
 
@@ -450,9 +451,14 @@ impl CreateWorkspaceView {
         cx.notify();
     }
 
-    fn set_translation_target(&mut self, target: Option<&str>, cx: &mut Context<Self>) {
-        self.options.translation_target = target.map(str::to_string);
-        self.param_trans_menu_open = false;
+    fn set_selected_model(&mut self, model_id: &str, cx: &mut Context<Self>) {
+        self.options.model_id = model_id.to_string();
+        self.param_model_menu_open = false;
+        if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
+            let _ = rt_global
+                .runtime
+                .set_app_setting("selectedModelId", &json!(model_id));
+        }
         cx.notify();
     }
 
@@ -728,7 +734,7 @@ impl CreateWorkspaceView {
                             .size(px(64.0))
                             .rounded_full()
                             .bg(tokens.recording)
-                            .shadow_md()
+                            .shadow(tokens.recording_button_shadow())
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
@@ -1166,14 +1172,18 @@ impl CreateWorkspaceView {
             .into_any_element()
     }
 
-    fn render_parameter_capsule_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_parameter_capsule_footer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let model_label = if self.options.model_id.trim().is_empty()
             || self.options.model_id.eq_ignore_ascii_case("auto")
         {
             match self.active_section {
                 CreateSection::LiveRecord => "sensevoice-small".to_string(),
-                CreateSection::BatchImport => "whisper-large-v3-tur…".to_string(),
+                CreateSection::BatchImport => "whisper-large-v3-turbo".to_string(),
             }
         } else {
             self.options.model_id.clone()
@@ -1183,28 +1193,47 @@ impl CreateWorkspaceView {
         } else {
             self.options.source_language.to_uppercase()
         };
-        let trans_label = self
-            .options
-            .translation_target
-            .as_deref()
-            .unwrap_or("Off")
-            .to_uppercase();
         let is_open = self.options_popover_open;
+        let capsule_focus = window
+            .use_keyed_state("param-capsule-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let focus_ring = tokens.control_focus_ring();
 
-        v_flex()
+        div()
+            .relative()
             .w_full()
-            .px(px(20.0))
-            .pt(px(12.0))
-            .pb(px(18.0))
-            .gap(px(10.0))
+            .px(px(16.0))
+            .pt(px(10.0))
+            .pb(px(20.0))
             .flex_shrink_0()
             .children(is_open.then(|| {
+                let param_model_open = self.param_model_menu_open;
                 let param_lang_open = self.param_lang_menu_open;
-                let param_trans_open = self.param_trans_menu_open;
+                let cur_model = model_label.clone();
                 let cur_lang = self.options.source_language.clone();
-                let cur_trans = self.options.translation_target.clone();
+
+                let model_options: Vec<SonaDropdownOption> = [
+                    "sensevoice-small",
+                    "whisper-large-v3-turbo",
+                    "paraformer-zh-streaming",
+                    "whisper-medium",
+                ]
+                .into_iter()
+                .map(|mid| {
+                    SonaDropdownOption::new(
+                        SharedString::from(format!("param-model-opt-{mid}")),
+                        mid,
+                        cur_model == mid,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_selected_model(mid, cx);
+                        }),
+                    )
+                })
+                .collect();
+
                 let lang_options: Vec<SonaDropdownOption> = [
-                    ("auto", "Auto Detect"),
+                    ("auto", "Auto"),
                     ("zh", "Chinese (ZH)"),
                     ("en", "English (EN)"),
                     ("ja", "Japanese (JA)"),
@@ -1222,217 +1251,242 @@ impl CreateWorkspaceView {
                     )
                 })
                 .collect();
-                let trans_options: Vec<SonaDropdownOption> = [
-                    (None, "Off"),
-                    (Some("zh"), "Chinese (ZH)"),
-                    (Some("en"), "English (EN)"),
-                    (Some("ja"), "Japanese (JA)"),
-                    (Some("ko"), "Korean (KO)"),
-                ]
-                .into_iter()
-                .map(|(code, label)| {
-                    let id = format!("param-trans-opt-{}", code.unwrap_or("off"));
-                    SonaDropdownOption::new(
-                        SharedString::from(id),
-                        label,
-                        cur_trans.as_deref() == code,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_translation_target(code, cx);
-                        }),
-                    )
-                })
-                .collect();
 
-                v_flex()
-                    .id("parameter-settings-popover")
-                    .w_full()
-                    .p(px(14.0))
-                    .gap(px(12.0))
-                    .rounded(tokens.radius_lg)
-                    .bg(tokens.bg_elevated)
-                    .border_1()
-                    .border_color(tokens.border)
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(tokens.text_primary)
-                                            .child(tr("options.language", "Language")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(tokens.text_muted)
-                                            .child("Source speech language"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(
-                                        SonaSelectTrigger::new(
-                                            "opt-source-lang",
-                                            lang_label.clone(),
+                // Floating drop-up popover anchored above the capsule (`bottom: 100% + 8px`)
+                // matching Tauri's `.parameter-settings-popover` without pushing layout above!
+                deferred(
+                    v_flex()
+                        .id("parameter-settings-popover")
+                        .occlude()
+                        .absolute()
+                        .bottom(px(60.0))
+                        .left(px(16.0))
+                        .right(px(16.0))
+                        .p(px(16.0))
+                        .gap(px(16.0))
+                        .rounded(px(RADIUS_LG))
+                        .bg(tokens.bg_elevated)
+                        .border_1()
+                        .border_color(tokens.border)
+                        .shadow(box_shadows(SHADOW_LG))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        // 1. Model
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(tokens.text_primary)
+                                                .child(tr("batch.model", "Model")),
                                         )
-                                        .width(106.0)
-                                        .open(param_lang_open)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.param_trans_menu_open = false;
-                                            this.param_lang_menu_open = !this.param_lang_menu_open;
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(tokens.text_muted)
+                                                .child(tr(
+                                                    "batch.model_hint",
+                                                    "Select transcription model",
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            SonaSelectTrigger::new(
+                                                "opt-model-select",
+                                                SharedString::from(cur_model),
+                                            )
+                                            .width(150.0)
+                                            .open(param_model_open)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.param_lang_menu_open = false;
+                                                this.param_model_menu_open =
+                                                    !this.param_model_menu_open;
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .children(param_model_open.then(|| {
+                                            SonaDropdownMenu::new("opt-model-select-menu", 200.0)
+                                                .align_right(true)
+                                                .drop_up(true)
+                                                .options(model_options)
+                                        })),
+                                ),
+                        )
+                        // 2. Timeline Mode
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(tokens.text_primary)
+                                                .child(tr("batch.timeline_mode", "Timeline Mode")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(tokens.text_muted)
+                                                .child(tr(
+                                                    "batch.timeline_hint",
+                                                    "Show timestamps and alignment",
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    SonaSwitch::new("opt-timeline-mode", self.enable_timeline)
+                                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.enable_timeline = *checked;
+                                            if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
+                                                let _ = rt.runtime.set_app_setting(
+                                                    "enableTimeline",
+                                                    &json!(*checked),
+                                                );
+                                            }
                                             cx.notify();
                                         })),
-                                    )
-                                    .children(param_lang_open.then(|| {
-                                        SonaDropdownMenu::new("opt-source-lang-menu", 160.0)
-                                            .align_right(true)
-                                            .drop_up(true)
-                                            .options(lang_options)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(tokens.text_primary)
-                                            .child(tr("options.translation", "Live Translation")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(tokens.text_muted)
-                                            .child("Bilingual target language"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(
-                                        SonaSelectTrigger::new(
-                                            "opt-translation-target",
-                                            trans_label,
+                                ),
+                        )
+                        // 3. Speaker Diarization
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(tokens.text_primary)
+                                                .child(tr(
+                                                    "batch.speaker_diarization",
+                                                    "Speaker Diarization",
+                                                )),
                                         )
-                                        .width(106.0)
-                                        .open(param_trans_open)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.param_lang_menu_open = false;
-                                            this.param_trans_menu_open =
-                                                !this.param_trans_menu_open;
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(tokens.text_muted)
+                                                .child(tr(
+                                                    "batch.speaker_diarization_hint",
+                                                    "Distinguish speakers and identify voices",
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    SonaSwitch::new(
+                                        "opt-diarization",
+                                        self.options.enable_diarization,
+                                    )
+                                    .on_change(cx.listener(
+                                        |this, checked: &bool, _, cx| {
+                                            this.options.enable_diarization = *checked;
+                                            if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
+                                                let _ = rt.runtime.set_app_setting(
+                                                    "enableSpeakerDiarization",
+                                                    &json!(*checked),
+                                                );
+                                            }
                                             cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                        // 4. Language
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(tokens.text_primary)
+                                                .child(tr("batch.language", "Language")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(tokens.text_muted)
+                                                .child("Source speech language"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            SonaSelectTrigger::new(
+                                                "opt-source-lang",
+                                                lang_label.clone(),
+                                            )
+                                            .width(150.0)
+                                            .open(param_lang_open)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.param_model_menu_open = false;
+                                                this.param_lang_menu_open =
+                                                    !this.param_lang_menu_open;
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .children(param_lang_open.then(|| {
+                                            SonaDropdownMenu::new("opt-source-lang-menu", 160.0)
+                                                .align_right(true)
+                                                .drop_up(true)
+                                                .options(lang_options)
                                         })),
-                                    )
-                                    .children(param_trans_open.then(|| {
-                                        SonaDropdownMenu::new("opt-translation-target-menu", 160.0)
-                                            .align_right(true)
-                                            .drop_up(true)
-                                            .options(trans_options)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(tokens.text_primary)
-                                            .child(tr("options.diarization", "Speaker Diarization")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(tokens.text_muted)
-                                            .child("Distinguish speakers automatically"),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("opt-diarization")
-                                    .checked(self.options.enable_diarization)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.options.enable_diarization = *checked;
-                                        if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
-                                            let _ = rt.runtime.set_app_setting(
-                                                "enableSpeakerDiarization",
-                                                &json!(*checked),
-                                            );
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(tokens.text_primary)
-                                            .child(tr("options.auto_polish", "Auto Polish")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(tokens.text_muted)
-                                            .child("Polish transcript after completion"),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("opt-auto-polish")
-                                    .checked(self.options.auto_polish)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.options.auto_polish = *checked;
-                                        if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
-                                            let _ = rt
-                                                .runtime
-                                                .set_app_setting("autoPolish", &json!(*checked));
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
+                                ),
+                        ),
+                )
+                .with_priority(30)
             }))
+            // Exact `.btn-parameter-settings` capsule (`min-height: 32px`, `padding: 6px 14px`,
+            // `bg_primary`, `border-radius: 20px`, `brand` status dot, subtle shadow, focus ring)
             .child(
                 h_flex().w_full().justify_center().child(
                     h_flex()
                         .id("parameter-settings-trigger")
                         .debug_selector(|| "parameter-settings-trigger".to_string())
-                        .h(px(34.0))
+                        .h(px(32.0))
                         .px(px(14.0))
                         .gap(px(8.0))
                         .items_center()
-                        .rounded_full()
+                        .justify_center()
+                        .rounded(px(20.0))
                         .bg(if is_open {
                             tokens.bg_hover
                         } else {
-                            tokens.bg_elevated
+                            tokens.bg_primary
                         })
                         .border_1()
                         .border_color(if is_open {
@@ -1440,13 +1494,16 @@ impl CreateWorkspaceView {
                         } else {
                             tokens.border
                         })
-                        .shadow_xs()
+                        .shadow(tokens.shadow_sm())
                         .cursor_pointer()
+                        .track_focus(&capsule_focus)
+                        .tab_stop(true)
+                        .focus_visible(move |s| s.shadow(focus_ring.clone()))
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
                         })
-                        .hover(|s| s.bg(tokens.bg_subtle).border_color(tokens.border_hover))
+                        .hover(|s| s.bg(tokens.bg_hover).border_color(tokens.border_hover))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_options_popover(cx);
                         }))
@@ -1454,31 +1511,55 @@ impl CreateWorkspaceView {
                             div()
                                 .size(px(6.0))
                                 .rounded_full()
-                                .bg(tokens.text_primary)
+                                .bg(tokens.brand)
                                 .flex_shrink_0(),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(tokens.text_primary)
-                                .child(SharedString::from(model_label)),
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .max_w(px(130.0))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tokens.text_primary)
+                                        .child(SharedString::from(model_label)),
+                                )
+                                .child(
+                                    div()
+                                        .mx(px(1.0))
+                                        .text_size(px(12.0))
+                                        .text_color(tokens.text_muted)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(tokens.text_secondary)
+                                        .whitespace_nowrap()
+                                        .child(SharedString::from(lang_label)),
+                                ),
                         )
-                        .child(div().text_xs().text_color(tokens.text_muted).child("/"))
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(tokens.text_secondary)
-                                .child(SharedString::from(lang_label)),
-                        )
-                        .child(
-                            Icon::new(if is_open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronUp
-                            })
-                            .xsmall()
-                            .text_color(tokens.text_muted),
+                            div().ml(px(2.0)).flex_shrink_0().child(
+                                Icon::new(if is_open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronUp
+                                })
+                                .size(px(13.0))
+                                .text_color(if is_open {
+                                    tokens.text_primary
+                                } else {
+                                    tokens.text_muted
+                                }),
+                            ),
                         ),
                 ),
             )
@@ -1486,7 +1567,7 @@ impl CreateWorkspaceView {
 }
 
 impl Render for CreateWorkspaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let active_pane = match self.active_section {
             CreateSection::LiveRecord => self.render_live_record_pane(cx).into_any_element(),
@@ -1501,12 +1582,14 @@ impl Render for CreateWorkspaceView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.source_menu_open
+                        || this.param_model_menu_open
                         || this.param_lang_menu_open
-                        || this.param_trans_menu_open
+                        || this.options_popover_open
                     {
                         this.source_menu_open = false;
+                        this.param_model_menu_open = false;
                         this.param_lang_menu_open = false;
-                        this.param_trans_menu_open = false;
+                        this.options_popover_open = false;
                         cx.notify();
                     }
                 }),
@@ -1527,7 +1610,7 @@ impl Render for CreateWorkspaceView {
                             .overflow_hidden()
                             .child(active_pane),
                     )
-                    .child(self.render_parameter_capsule_footer(cx)),
+                    .child(self.render_parameter_capsule_footer(window, cx)),
             )
             .child(MainWorkspaceStage::new().child(self.workbench.clone()))
     }

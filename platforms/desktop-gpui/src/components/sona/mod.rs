@@ -9,8 +9,8 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, deferred, div, px,
+    KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
 };
 
 use crate::theme::{
@@ -148,9 +148,28 @@ impl SonaButton {
 }
 
 impl RenderOnce for SonaButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let p = tokens.palette;
+        let is_danger = matches!(
+            self.variant,
+            SonaButtonVariant::Danger
+                | SonaButtonVariant::DangerSoft
+                | SonaButtonVariant::DangerGhost
+        );
+        let focus_handle = window
+            .use_keyed_state(
+                SharedString::from(format!("sona-btn-focus-{}", self.id)),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone();
+        let focus_ring = if is_danger {
+            tokens.danger_focus_ring()
+        } else {
+            tokens.control_focus_ring()
+        };
 
         let (bg, hover_bg, border, hover_border, text, hover_text, use_rest_shadow) =
             match self.variant {
@@ -223,6 +242,7 @@ impl RenderOnce for SonaButton {
             Vec::new()
         };
 
+        let key_click_handler = self.on_click.clone();
         h_flex()
             .id(self.id)
             .items_center()
@@ -243,6 +263,9 @@ impl RenderOnce for SonaButton {
             .when(self.disabled, |this| this.opacity(0.45))
             .when(!self.disabled, |this| {
                 this.cursor_pointer()
+                    .track_focus(&focus_handle)
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.shadow(focus_ring.clone()))
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
@@ -251,6 +274,14 @@ impl RenderOnce for SonaButton {
                         s.bg(hover_bg)
                             .border_color(hover_border)
                             .text_color(hover_text)
+                    })
+                    .when_some(key_click_handler, |this, handler| {
+                        this.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "enter" || ev.keystroke.key == "space" {
+                                handler(&ClickEvent::default(), window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
                     })
             })
             .when_some(self.on_click.filter(|_| !self.disabled), |this, handler| {
@@ -593,7 +624,7 @@ impl SonaSwitch {
 }
 
 impl RenderOnce for SonaSwitch {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let checked = self.checked;
         let track_bg = if checked {
@@ -602,6 +633,16 @@ impl RenderOnce for SonaSwitch {
             tokens.bg_tertiary
         };
         let thumb_bg: Hsla = gpui_kit::white();
+        let focus_handle = window
+            .use_keyed_state(
+                SharedString::from(format!("sona-switch-focus-{}", self.id)),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone();
+        let focus_ring = tokens.control_focus_ring();
+        let key_toggle = self.on_toggle.clone();
 
         h_flex()
             .id(self.id)
@@ -613,12 +654,29 @@ impl RenderOnce for SonaSwitch {
             .when(checked, |this| this.justify_end())
             .when(!checked, |this| this.justify_start())
             .bg(track_bg)
+            .border_1()
+            .border_color(if checked {
+                gpui_kit::transparent_black()
+            } else {
+                tokens.border
+            })
             .when(self.disabled, |this| this.opacity(0.45))
             .when(!self.disabled, |this| {
                 this.cursor_pointer()
+                    .track_focus(&focus_handle)
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.shadow(focus_ring.clone()))
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
+                    })
+                    .when_some(key_toggle, |this, handler| {
+                        this.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "enter" || ev.keystroke.key == "space" {
+                                handler(!checked, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
                     })
             })
             .when_some(self.on_toggle.filter(|_| !self.disabled), |this, handler| {
@@ -626,7 +684,7 @@ impl RenderOnce for SonaSwitch {
             })
             .child(
                 div()
-                    .size(px(18.0))
+                    .size(px(16.0))
                     .rounded_full()
                     .bg(thumb_bg)
                     .shadow(tokens.shadow_xs()),
@@ -679,9 +737,21 @@ impl SonaSelectTrigger {
 }
 
 impl RenderOnce for SonaSelectTrigger {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let debug_name = self.debug_name;
+        let focus_handle = window
+            .use_keyed_state(
+                SharedString::from(format!("sona-select-focus-{}", self.id)),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone();
+        let field_focus_shadow = tokens.field_focus_shadow();
+        let field_focus_shadow_vis = field_focus_shadow.clone();
+        let key_click = self.on_click.clone();
+
         h_flex()
             .id(self.id)
             .when_some(debug_name, |this, name| {
@@ -694,22 +764,50 @@ impl RenderOnce for SonaSelectTrigger {
             .items_center()
             .justify_between()
             .rounded(px(RADIUS_SM))
-            .bg(tokens.bg_elevated)
+            .bg(if self.open {
+                tokens.field_focus_surface
+            } else {
+                tokens.bg_elevated
+            })
             .border_1()
             .border_color(if self.open {
-                tokens.border_hover
+                tokens.field_focus_border
             } else {
                 tokens.border
             })
-            .shadow(tokens.shadow_xs())
+            .shadow(if self.open {
+                field_focus_shadow.clone()
+            } else {
+                tokens.shadow_xs()
+            })
             .text_size(px(FONT_SIZE_MD))
             .text_color(tokens.text_primary)
             .cursor_pointer()
+            .track_focus(&focus_handle)
+            .tab_stop(true)
+            .focus(move |s| {
+                s.bg(tokens.field_focus_surface)
+                    .border_color(tokens.field_focus_border)
+                    .shadow(field_focus_shadow.clone())
+            })
+            .focus_visible(move |s| {
+                s.bg(tokens.field_focus_surface)
+                    .border_color(tokens.field_focus_border)
+                    .shadow(field_focus_shadow_vis.clone())
+            })
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .hover(move |s| s.bg(tokens.bg_subtle).border_color(tokens.border_hover))
+            .hover(move |s| s.border_color(tokens.border_hover))
+            .when_some(key_click, |this, handler| {
+                this.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "enter" || ev.keystroke.key == "space" {
+                        handler(&ClickEvent::default(), window, cx);
+                        cx.stop_propagation();
+                    }
+                })
+            })
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |ev, window, cx| handler(ev, window, cx))
             })
